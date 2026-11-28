@@ -193,6 +193,13 @@ function Save-WindowCapture {
         [string]$Path
     )
 
+    # PrintWindow returns black for the game's DX swapchain; Windows.Graphics.Capture sees it.
+    $wgcPython = Join-Path $env:LOCALAPPDATA 'acu-modding\venv\Scripts\python.exe'
+    if (Test-Path $wgcPython) {
+        & $wgcPython -I (Join-Path $PSScriptRoot 'wgc-snap.py') ([int64]$Handle) $Path
+        if ($LASTEXITCODE -eq 0) { return $true }
+    }
+
     $windowRect = [AcuTestNative+RECT]::new()
     $hasWindowRect = [AcuTestNative]::GetWindowRect($Handle, [ref]$windowRect)
     if ($hasWindowRect) {

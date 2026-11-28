@@ -46,6 +46,8 @@ El juego recalcula estos stats al cambiar de equipo: no basta con escribir una v
 - Comando: `MSBuild.exe <proj> -p:Configuration=Release -p:Platform=x64 -p:PlatformToolset=v145 -p:SolutionDir=C:\personal\acu-modding\src\ACUFixes\`
 - MSBuild: `C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\MSBuild\Current\Bin\amd64\MSBuild.exe`
 - Salida de libs: `src\ACUFixes\build\x64\Release\*.lib`.
+- Versión de API: el loader instalado es 0.9.3 (API `0.9.3.0`) y rechaza plugins con una API mayor (`ACUPluginStart() returned false` en `ACUFixes-log.log`). HEAD declara `0.9.3.1`. Por eso `Common_PluginSide` (cabeceras `public_headers` y `.lib`) sale de un worktree en el tag v0.9.3 (`src\ACUFixes-v0.9.3`, commit 08f84c3) y el resto de CommonLibACU sigue en HEAD (v0.9.3 no trae `ACU/DangerEvent.h`). Entre ambos commits, del lado del plugin solo cambió esa constante.
+- Recrear el worktree: `git -C src\ACUFixes worktree add ..\ACUFixes-v0.9.3 v0.9.3` y compilar `Common_PluginSide` ahí con el mismo comando de MSBuild (`SolutionDir` apuntando al worktree).
 
 ## Licencia
 

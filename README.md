@@ -28,8 +28,9 @@ Borrar de la carpeta del juego: `version.dll`, `dxgi.dll`, `ReShade.ini`, `ReSha
 
 ## Herramientas
 
-- `tools/acu-test.ps1`: lanza el juego, captura la ventana con PrintWindow, envía teclas, se aborta si vuelve el usuario y guarda logs en `screenshots/run-*`.
-- `tools/build-hardcore.ps1 [-Deploy]`: pruebas de lógica + build del plugin con BuildTools 2026 (v145).
+- `tools/acu-test.ps1` (correr con `pwsh`): lanza el juego, captura la ventana, envía teclas, se aborta si vuelve el usuario y guarda logs en `screenshots/run-*`.
+- `tools/wgc-snap.py <hwnd> <png>`: captura una sola ventana con Windows.Graphics.Capture (venv en `%LOCALAPPDATA%\acu-modding\venv`, paquete `windows-capture`). PrintWindow da negro con el juego; el arnés lo usa solo de respaldo.
+- `tools/build-hardcore.ps1 [-Deploy]`: pruebas de lógica + build del plugin con BuildTools 2026 (v145). Necesita las libs de CommonLibACU en `src/ACUFixes` (HEAD) y `Common_PluginSide` en `src/ACUFixes-v0.9.3` (ver `docs/RE-MAP-hardcore.md`, sección Build).
 - `docs/RE-MAP-hardcore.md`: direcciones y estructuras usadas por el plugin.
 
 ## Licencias

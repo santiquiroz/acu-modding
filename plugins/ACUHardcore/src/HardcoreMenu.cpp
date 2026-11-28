@@ -49,7 +49,7 @@ void DrawPerceptionSection(PerceptionTweaks& settings, bool& changed)
 
 void DrawLiveValues()
 {
-    AvatarGearManager* gear = AvatarGearManager::GetSingleton();
+    AvatarGearManager* gear = FindGearManager();
     if (gear)
     {
         const auto values = GetGearStatValues(gear->gearModifierStats);

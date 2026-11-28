@@ -51,6 +51,8 @@ int main()
     if (!Check(!tracked.hasBase)) return 1;
 
     if (!Check(ScaledMaxHealth(400, 0.5f) == 200)) return 1;
+    if (!Check(ScaledMaxHealth(400, 0.75f) == 300)) return 1;
+    if (!Check(ScaledMaxHealth(0, 0.5f) == 1)) return 1;
     if (!Check(ScaledMaxHealth(1, 0.1f) == 1)) return 1;
     if (!Check(FilterSlowRegen(100, 105, 400, 0.10f) == 100)) return 1;
     if (!Check(FilterSlowRegen(100, 160, 400, 0.10f) == 160)) return 1;

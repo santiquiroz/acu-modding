@@ -36,14 +36,7 @@ void UpdateTrackedPointers(AvatarGearManager* gearManager, CSrvPlayerHealth* pla
     }
     if (g_reactionManager != reactionManager)
     {
-        if (reactionManager)
-        {
-            RestorePerception(*reactionManager);
-        }
-        else
-        {
-            ForgetPerceptionState();
-        }
+        ForgetPerceptionState();
         g_reactionManager = reactionManager;
     }
 }
@@ -100,7 +93,7 @@ public:
 
     void EveryFrameEvenWhenMenuIsClosed() override
     {
-        AvatarGearManager* gearManager = AvatarGearManager::GetSingleton();
+        AvatarGearManager* gearManager = FindGearManager();
         CSrvPlayerHealth* playerHealth = ACU::GetPlayerHealth();
         ReactionManager* reactionManager = ReactionManager::GetSingleton();
         UpdateTrackedPointers(gearManager, playerHealth, reactionManager);

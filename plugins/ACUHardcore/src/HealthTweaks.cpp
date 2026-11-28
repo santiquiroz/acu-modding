@@ -13,6 +13,10 @@ bool g_hasPreviousHealth = false;
 
 void ApplyHealthTweaks(CSrvPlayerHealth& health, const HealthTweaks& tweaks)
 {
+    if (health.maxHealth == 0)
+    {
+        return;
+    }
     const uint32_t baseMax = ObserveBase(g_maxHealthState, health.maxHealth);
     const uint32_t newMax = ScaledMaxHealth(baseMax, tweaks.maxHealthFraction);
     if (health.maxHealth != newMax)

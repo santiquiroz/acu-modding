@@ -2,7 +2,9 @@
 
 #include "GearStatsTweaks.h"
 
+#include "ACU/AvatarGearManager.h"
 #include "ACU/AvatarGearModifierStats.h"
+#include "ACU/GamePlaySettings.h"
 
 namespace
 {
@@ -36,6 +38,16 @@ std::array<GearField, 16>& Fields()
     }};
     return fields;
 }
+}
+
+AvatarGearManager* FindGearManager()
+{
+    auto* gps = GamePlaySettings::GetSingleton();
+    if (!gps || !gps->sharedPtr_AvatarGearManager)
+    {
+        return nullptr;
+    }
+    return gps->sharedPtr_AvatarGearManager->GetPtr();
 }
 
 void ApplyGearTweaks(AvatarGearModifierStats& stats, const GearTweaks& tweaks)

@@ -59,18 +59,8 @@ inline uint32_t ScaledMaxHealth(uint32_t baseMax, float fraction)
     {
         return 1;
     }
-    const double scaled = static_cast<double>(baseMax) * fraction;
-    if (scaled <= 1.0)
-    {
-        return 1;
-    }
-    if (scaled >= 2147483647.5)
-    {
-        const double rounded = std::round(scaled);
-        return rounded >= 4294967295.0 ? 0xFFFFFFFFu : static_cast<uint32_t>(rounded);
-    }
-    const long rounded = std::lround(scaled);
-    return static_cast<uint32_t>(std::max(1L, rounded));
+    const double scaled = std::round(static_cast<double>(baseMax) * fraction);
+    return static_cast<uint32_t>(std::clamp(scaled, 1.0, 4294967295.0));
 }
 
 inline uint32_t ClampHealth(uint32_t health, uint32_t maxHealth)

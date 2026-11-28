@@ -8,7 +8,9 @@ param(
     [string]$TargetDisplay = '\\.\DISPLAY1',
     [string[]]$KeySchedule = @(),
     [int]$IdleGateSeconds = 180,
-    [switch]$AllowBrowserForeground
+    [switch]$AllowBrowserForeground,
+    # Only when the user explicitly asks to run while present: skips idle gate, foreground check and abort-on-input.
+    [switch]$NoUserGuard
 )
 
 Set-StrictMode -Version Latest
@@ -384,7 +386,7 @@ function Stop-Game {
 }
 
 $idleSeconds = Test-UserIdle
-if ($idleSeconds -lt $IdleGateSeconds) {
+if (-not $NoUserGuard -and $idleSeconds -lt $IdleGateSeconds) {
     Write-Output "GATE: usuario activo ($idleSeconds s)"
     exit 2
 }
@@ -394,9 +396,9 @@ $blockedProcesses = @(
     'msedge', 'chrome', 'firefox', 'brave', 'opera', 'vlc', 'mpv',
     'PotPlayerMini64', 'mpc-hc64', 'Discord'
 )
-$foregroundIsBlocked = -not $AllowBrowserForeground -and $blockedProcesses -contains $foreground.Name
+$foregroundIsBlocked = -not $NoUserGuard -and -not $AllowBrowserForeground -and $blockedProcesses -contains $foreground.Name
 $foregroundCoversDisplay = $false
-if (-not $foregroundIsBlocked -and $foreground.Handle -ne [IntPtr]::Zero) {
+if (-not $NoUserGuard -and -not $foregroundIsBlocked -and $foreground.Handle -ne [IntPtr]::Zero) {
     $foregroundRect = [AcuTestNative+RECT]::new()
     if ([AcuTestNative]::GetWindowRect($foreground.Handle, [ref]$foregroundRect)) {
         $foregroundScreen = [System.Windows.Forms.Screen]::FromHandle($foreground.Handle)
@@ -482,7 +484,7 @@ try {
                 }
 
                 $inputState = Get-InputState
-                if ($inputState.LastInputTick64 -gt $loopStartTick) {
+                if (-not $NoUserGuard -and $inputState.LastInputTick64 -gt $loopStartTick) {
                     $inputFollowsSynthetic = $null -ne $lastSyntheticTick -and
                         $inputState.LastInputTick64 -ge $lastSyntheticTick -and
                         $inputState.LastInputTick64 -le ($lastSyntheticTick + 1500)

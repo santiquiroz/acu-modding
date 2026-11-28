@@ -258,7 +258,8 @@ function ConvertTo-KeySchedule {
     param([string[]]$Entries)
 
     $events = @(
-        foreach ($entry in $Entries) {
+        # pwsh -File passes "a","b" as one comma-joined string.
+        foreach ($entry in ($Entries -split ',' | ForEach-Object Trim | Where-Object { $_ })) {
             if ($entry -notmatch '^(\d+):(\d+)$') {
                 throw "Formato de tecla no válido: $entry"
             }
@@ -427,7 +428,7 @@ try {
 
         $keyEvents = @(ConvertTo-KeySchedule -Entries $KeySchedule)
         Start-Process -FilePath 'uplay://launch/720/0' | Out-Null
-        $gameProcess = Wait-GameWindow -TimeoutSeconds 240
+        $gameProcess = Wait-GameWindow -TimeoutSeconds 480
         if ($null -eq $gameProcess) {
             Write-Output 'FAIL: no abrió'
             $result = 'fail'

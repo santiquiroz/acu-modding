@@ -11,26 +11,26 @@ namespace
 {
 void DrawGearSliders(HardcoreSettings& settings, bool& changed)
 {
-#define DRAW_MULT(name) changed |= ImGui::SliderFloat(#name, &settings.gear.name.mult, 0.0f, 3.0f)
-    DRAW_MULT(eagleVisionDuration);
-    changed |= ImGui::SliderFloat("meleeArmor mult", &settings.gear.meleeArmor.mult, 0.0f, 3.0f);
-    changed |= ImGui::SliderFloat("meleeArmor add", &settings.gear.meleeArmor.add, -1.0f, 1.0f);
-    changed |= ImGui::SliderFloat("rangedArmor mult", &settings.gear.rangedArmor.mult, 0.0f, 3.0f);
-    changed |= ImGui::SliderFloat("rangedArmor add", &settings.gear.rangedArmor.add, -1.0f, 1.0f);
-    DRAW_MULT(restrictedAreaDetectionTime);
-    DRAW_MULT(disguiseRadius);
-    DRAW_MULT(disguiseAddDuration);
-    DRAW_MULT(highProfileNoise);
-    DRAW_MULT(lowProfileNoise);
-    DRAW_MULT(takedownNoise);
-    DRAW_MULT(additionalDamageMelee);
-    DRAW_MULT(additionalDamageRanged);
-    DRAW_MULT(healing);
-    DRAW_MULT(fallingDamage);
-    DRAW_MULT(fallingNoise);
-    DRAW_MULT(runningNoise);
-    DRAW_MULT(eagleVisionRange);
-#undef DRAW_MULT
+#define DRAW_TWEAK(name) \
+    changed |= ImGui::SliderFloat(#name " mult", &settings.gear.name.mult, 0.0f, 3.0f); \
+    changed |= ImGui::SliderFloat(#name " add", &settings.gear.name.add, -1.0f, 1.0f)
+    DRAW_TWEAK(eagleVisionDuration);
+    DRAW_TWEAK(meleeArmor);
+    DRAW_TWEAK(rangedArmor);
+    DRAW_TWEAK(restrictedAreaDetectionTime);
+    DRAW_TWEAK(disguiseRadius);
+    DRAW_TWEAK(disguiseAddDuration);
+    DRAW_TWEAK(highProfileNoise);
+    DRAW_TWEAK(lowProfileNoise);
+    DRAW_TWEAK(takedownNoise);
+    DRAW_TWEAK(additionalDamageMelee);
+    DRAW_TWEAK(additionalDamageRanged);
+    DRAW_TWEAK(healing);
+    DRAW_TWEAK(fallingDamage);
+    DRAW_TWEAK(fallingNoise);
+    DRAW_TWEAK(runningNoise);
+    DRAW_TWEAK(eagleVisionRange);
+#undef DRAW_TWEAK
 }
 
 void DrawHealthSection(HealthTweaks& settings, bool& changed)

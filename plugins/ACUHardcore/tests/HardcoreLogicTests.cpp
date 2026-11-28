@@ -27,6 +27,26 @@ bool AllGearTweaksAreIdentity(const GearTweaks& gear)
         && IsIdentity(gear.runningNoise)
         && IsIdentity(gear.eagleVisionRange);
 }
+
+bool AllGearAddsAreInRange(const GearTweaks& gear)
+{
+    return gear.eagleVisionDuration.add >= -0.6f && gear.eagleVisionDuration.add <= 0.6f
+        && gear.meleeArmor.add >= -0.6f && gear.meleeArmor.add <= 0.6f
+        && gear.rangedArmor.add >= -0.6f && gear.rangedArmor.add <= 0.6f
+        && gear.restrictedAreaDetectionTime.add >= -0.6f && gear.restrictedAreaDetectionTime.add <= 0.6f
+        && gear.disguiseRadius.add >= -0.6f && gear.disguiseRadius.add <= 0.6f
+        && gear.disguiseAddDuration.add >= -0.6f && gear.disguiseAddDuration.add <= 0.6f
+        && gear.highProfileNoise.add >= -0.6f && gear.highProfileNoise.add <= 0.6f
+        && gear.lowProfileNoise.add >= -0.6f && gear.lowProfileNoise.add <= 0.6f
+        && gear.takedownNoise.add >= -0.6f && gear.takedownNoise.add <= 0.6f
+        && gear.additionalDamageMelee.add >= -0.6f && gear.additionalDamageMelee.add <= 0.6f
+        && gear.additionalDamageRanged.add >= -0.6f && gear.additionalDamageRanged.add <= 0.6f
+        && gear.healing.add >= -0.6f && gear.healing.add <= 0.6f
+        && gear.fallingDamage.add >= -0.6f && gear.fallingDamage.add <= 0.6f
+        && gear.fallingNoise.add >= -0.6f && gear.fallingNoise.add <= 0.6f
+        && gear.runningNoise.add >= -0.6f && gear.runningNoise.add <= 0.6f
+        && gear.eagleVisionRange.add >= -0.6f && gear.eagleVisionRange.add <= 0.6f;
+}
 }
 
 int main()
@@ -66,6 +86,17 @@ int main()
     if (!Check(vanilla.perception.witnessRadiusMult == 1.0f
         && vanilla.perception.reactionZoneMult == 1.0f
         && vanilla.perception.attractionZoneMult == 1.0f)) return 1;
+
+    const HardcoreSettings realista = PresetRealista();
+    const HardcoreSettings hardcore = PresetHardcore();
+    if (!Check(std::fabs(ApplyTweak(0.0f, realista.gear.meleeArmor) - -0.25f) < 1e-5f)) return 1;
+    if (!Check(std::fabs(ApplyTweak(0.0f, realista.gear.healing) - -0.30f) < 1e-5f)) return 1;
+    if (!Check(std::fabs(ApplyTweak(0.05f, realista.gear.runningNoise) - 0.325f) < 1e-5f)) return 1;
+    if (!Check(std::fabs(ApplyTweak(0.0f, hardcore.gear.rangedArmor) - -0.5f) < 1e-5f)) return 1;
+    if (!Check(std::fabs(ApplyTweak(0.4f, hardcore.gear.meleeArmor) - -0.4f) < 1e-5f)) return 1;
+    if (!Check(AllGearAddsAreInRange(realista.gear))) return 1;
+    if (!Check(AllGearAddsAreInRange(hardcore.gear))) return 1;
+    if (!Check(IsIdentity(realista.gear.restrictedAreaDetectionTime))) return 1;
     if (!Check(PresetHardcore().health.blockSlowRegen)) return 1;
     return 0;
 }

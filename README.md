@@ -10,12 +10,31 @@ Mods para Assassin's Creed Unity (Ubisoft Connect, 1.5.0) en este PC: más reali
 |---|---|
 | `version.dll`, `ACUFixes\` | ACUFixes 0.9.3 (cargador de plugins, menú Insert, arreglos de parkour y combate) |
 | `ACUFixes\plugins\ACUHardcore.dll`, `ACUHardcore-config.json` | Plugin propio de dificultad (ver abajo y `plugins/ACUHardcore`) |
-| `dxgi.dll`, `ReShade.ini`, `reshade-shaders\`, `reshade-presets\` | ReShade 6.8.0 con GI en espacio de pantalla (TurboGI o NGLighting), MXAO, SOLARIS, SMAA y nitidez |
+| `dxgi.dll`, `ReShade.ini`, `reshade-shaders\`, `reshade-presets\` | ReShade 6.8.0 con GI en espacio de pantalla (TurboGI o NGLighting), MXAO, SOLARIS, SMAA, Clarity, grano y nitidez |
 | `d3d11.dll`, `dxgi_dxvk.dll`, `dxvk.conf`, `commandline.txt` | DXVK 3.2 + arreglo de LOD, solo si se activa con `tools/dxvk-toggle.ps1` (ver DXVK) |
 
 Teclas: Insert = menú de ACUFixes y plugins, Inicio = overlay de ReShade, Bloq Despl = efectos sí/no, F13 (124) = captura de ReShade (guarda Before/After en `screenshots\`).
 
-Presets de ReShade: cambiar `PresetPath` en `ReShade.ini` entre `ACU-Realista-TurboGI.ini` y `ACU-Realista-NGLighting.ini`.
+Presets de ReShade (copia en `reshade-presets/`): el activo es `ACU-Fotorrealista.ini` (TurboGI + MXAO + SOLARIS + Clarity 0.25 + grano 0.12). Alternativas: `ACU-Realista-TurboGI.ini` (sin Clarity ni grano) y `ACU-Realista-NGLighting.ini`. Se cambian en el overlay (Inicio) o con `PresetPath` en `ReShade.ini`.
+
+## Pruebas gráficas (2026-11-28)
+
+Raytracing por hardware no es posible: ACU es DX11 sin DXR y RTX Remix solo engancha DX8/9. Se probaron efectos de espacio de pantalla con `tools/acu-ab.ps1` en el tejado de Notre Dame donde carga la partida (mediodía, piedra seca). Los FPS son de WGC: solo sirven para comparar entre sí.
+
+| Variante | FPS WGC | Resultado |
+|---|---|---|
+| Base (TurboGI + MXAO + SOLARIS) | 45.2 | Referencia |
+| + Clarity 0.25 + grano 0.12 | 42.7 | Más relieve en piedra y fachadas. **Elegida** |
+| + qUINT SSR (reflejos) | 43.3 | Sin cambio visible en piedra seca; probar con lluvia |
+| NGLighting en vez de TurboGI | 43.4 | Casi igual |
+| YASSGI en vez de TurboGI | 43.1 | Aclara sombras y aplana el contraste |
+| RadiantGI (AstrayFX) | 42.8 | No lee la profundidad invertida de ACU (vista de depuración plana); descartado |
+| ZenRCAO en vez de MXAO | 42.8 | Casi igual |
+| Niebla volumétrica + Scatter (NiceGuy) | 41.6 | Con valores por defecto, imagen marrón borrosa; descartado |
+| Tonemap fílmico prod80 + grano por defecto | 43.2 | Negros aplastados y grano exagerado |
+| `Tessellation=1` en `ACU.ini` | 45.7 | Sin cambio visible en esta escena ni costo; queda activa |
+
+En esta escena las diferencias de GI son sutiles; se notarían más en interiores y de noche.
 
 Videos de inicio: los 32 `.bk2` de logos y avisos (`UbisoftLogo`, `pc_TWIMTBP`, `2secACUlogo`, `AbstergoLogo`, y `warning_disclaimer` / `pc_WarningSaving` de cada idioma) están movidos a `backups\videos-intro\` con su ruta relativa. El menú aparece a los ~18 s. Para restaurarlos, devolverlos a `videos\` del juego.
 
@@ -68,6 +87,7 @@ Todo con `pwsh` (PowerShell 7). Las capturas usan Windows.Graphics.Capture (venv
 - `tools/acu-run.ps1 -OutDir <dir> [-SpamKey ENTER] [-SpamSeconds 45]`: lanza el juego, pulsa una tecla cada pocos segundos, captura cada 6 s, arma `sheet.png` y avisa si el juego se cierra. Con ENTER y los videos quitados se está en partida a los ~70 s.
 - `tools/acu-keys.ps1 -Keys "ENTER,WAIT2500,F13" [-Snap <png>]`: teclas con scancode real (DirectInput ignora el scancode 0). En los menús confirma ENTER, no Espacio.
 - `tools/acu-click.ps1 -X -Y [-Wheel n] [-Snap <png>]`: clic o rueda en coordenadas de una captura de 1280 px de ancho.
+- `tools/acu-ab.ps1 [-Steps "nombre:F14,nombre:F15"] [-SettleSeconds 35] [-OutCsv <csv>]`: con el juego en partida, cambia de preset por tecla (`PresetShortcutKeys`/`PresetShortcutPaths` en `ReShade.ini`), mide % de GPU y FPS WGC y saca captura F13 de cada variante.
 - `tools/acu-test.ps1`: arnés con espera de inactividad y aborto si vuelve el usuario; `-NoUserGuard` solo si el usuario pide probar estando presente.
 - `tools/wgc-snap.py <hwnd> <png>`: captura una ventana. Con DXVK la captura WGC sale lavada; para ver la imagen real usar F13 de ReShade.
 - `tools/wgc-fps.py <hwnd> <segundos>`: cuenta cuadros WGC. Sirve para comparar, no como valor absoluto: lee ~0.63 de lo que muestra ReShade.
@@ -85,4 +105,4 @@ Todo con `pwsh` (PowerShell 7). Las capturas usan Windows.Graphics.Capture (venv
 
 ## Licencias
 
-ACUFixes no publica licencia: el plugin enlaza su CommonLibACU y es solo para uso personal hasta tener permiso del autor. Shaders: cada repo con su licencia (NiceGuy CC0, iMMERSE y ZenteonFX según sus repos).
+ACUFixes no publica licencia: el plugin enlaza su CommonLibACU y es solo para uso personal hasta tener permiso del autor. Shaders: cada repo con su licencia (NiceGuy CC0, iMMERSE y ZenteonFX según sus repos). `Clarity.fx` viene de BlueSkyDefender/AstrayFX, que no publica licencia: uso personal.

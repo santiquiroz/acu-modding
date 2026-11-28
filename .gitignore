@@ -4,3 +4,4 @@ screenshots/
 backups/
 src/ACUFixes/
 *.log
+build/

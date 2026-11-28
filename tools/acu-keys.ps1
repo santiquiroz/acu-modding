@@ -1,0 +1,29 @@
+param([string]$Keys, [int]$HoldMs = 90, [int]$GapMs = 450, [string]$Snap = '')
+Add-Type @"
+using System; using System.Runtime.InteropServices;
+public static class K {
+ [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+ [DllImport("user32.dll")] public static extern uint MapVirtualKey(uint code, uint mapType);
+ [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra); }
+"@
+$names = @{ SPACE=0x20; ENTER=0x0D; ESC=0x1B; UP=0x26; DOWN=0x28; LEFT=0x25; RIGHT=0x27; INSERT=0x2D; HOME=0x24; SCROLL=0x91; F13=0x7C; TAB=0x09; E=0x45; Q=0x51; W=0x57; A=0x41; S=0x53; D=0x44; F=0x46; BACK=0x08 }
+$extended = @(0x26,0x28,0x25,0x27,0x2D,0x24)
+$p = Get-Process ACU -ErrorAction Stop | Select-Object -First 1
+[void][K]::SetForegroundWindow($p.MainWindowHandle)
+Start-Sleep -Milliseconds 150
+foreach ($k in ($Keys -split ',' | ForEach-Object Trim | Where-Object { $_ })) {
+    if ($k -match '^WAIT(\d+)$') { Start-Sleep -Milliseconds ([int]$Matches[1]); continue }
+    $hold = $HoldMs
+    if ($k -match '^(\w+)\*(\d+)$') { $k = $Matches[1]; $hold = [int]$Matches[2] }
+    $vk = [byte]$names[$k.ToUpper()]
+    $scan = [byte][K]::MapVirtualKey($vk, 0)
+    $ext = if ($extended -contains $vk) { 1 } else { 0 }
+    [K]::keybd_event($vk, $scan, [uint32]$ext, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds $hold
+    [K]::keybd_event($vk, $scan, [uint32](2 -bor $ext), [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds $GapMs
+}
+if ($Snap) {
+    & (Join-Path $env:LOCALAPPDATA 'acu-modding\venv\Scripts\python.exe') -I 'C:\personal\acu-modding\tools\wgc-snap.py' ($p.MainWindowHandle.ToInt64()) $Snap
+    & python -c "from PIL import Image; import sys; im=Image.open(sys.argv[1]); im.thumbnail((1280,1280)); im.save(sys.argv[1].replace('.png','-s.png'))" $Snap
+}

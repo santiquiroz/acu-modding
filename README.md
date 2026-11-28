@@ -9,29 +9,73 @@ Mods para Assassin's Creed Unity (Ubisoft Connect, 1.5.0) en este PC: más reali
 | Archivo | Qué es |
 |---|---|
 | `version.dll`, `ACUFixes\` | ACUFixes 0.9.3 (cargador de plugins, menú Insert, arreglos de parkour y combate) |
-| `ACUFixes\plugins\ACUHardcore.dll` | Plugin propio de dificultad (ver `plugins/ACUHardcore`) |
+| `ACUFixes\plugins\ACUHardcore.dll`, `ACUHardcore-config.json` | Plugin propio de dificultad (ver abajo y `plugins/ACUHardcore`) |
 | `dxgi.dll`, `ReShade.ini`, `reshade-shaders\`, `reshade-presets\` | ReShade 6.8.0 con GI en espacio de pantalla (TurboGI o NGLighting), MXAO, SOLARIS, SMAA y nitidez |
+| `d3d11.dll`, `dxgi_dxvk.dll`, `dxvk.conf`, `commandline.txt` | DXVK 3.2 + arreglo de LOD, solo si se activa con `tools/dxvk-toggle.ps1` (ver DXVK) |
 
-Teclas: Insert = menú de ACUFixes y plugins, Inicio = overlay de ReShade, Bloq Despl = efectos sí/no, F13 (124) = captura de ReShade.
+Teclas: Insert = menú de ACUFixes y plugins, Inicio = overlay de ReShade, Bloq Despl = efectos sí/no, F13 (124) = captura de ReShade (guarda Before/After en `screenshots\`).
 
 Presets de ReShade: cambiar `PresetPath` en `ReShade.ini` entre `ACU-Realista-TurboGI.ini` y `ACU-Realista-NGLighting.ini`.
 
+Videos de inicio: los 32 `.bk2` de logos y avisos (`UbisoftLogo`, `pc_TWIMTBP`, `2secACUlogo`, `AbstergoLogo`, y `warning_disclaimer` / `pc_WarningSaving` de cada idioma) están movidos a `backups\videos-intro\` con su ruta relativa. El menú aparece a los ~18 s. Para restaurarlos, devolverlos a `videos\` del juego.
+
+## Plugin ACUHardcore
+
+Se abre con Insert → "Toggle menu" junto a `ACUHardcore.dll`. Presets Vanilla, Realista y Hardcore; cada valor tiene slider.
+
+- Equipo (`AvatarGearModifierStats`): los campos son bonos del equipo, casi todos 0 con equipo inicial, así que el plugin aplica `base * mult + add`. Realista: armadura -0.25, curación -0.30, ruido +0.25 (correr 0.05 → 0.325), daño por caída +0.25, alcance de Vista de Águila -0.05. Hardcore duplica esos valores y baja el daño propio (-0.15).
+- Salud: vida máxima ×0.75 (Realista) o ×0.5 (Hardcore, sin regeneración lenta).
+- Percepción de la IA: radios de testigo, reacción y atracción ×1.3 (Realista) o ×1.6 (Hardcore).
+
+Verificado en partida (Realista): los 16 campos del equipo cambian al valor esperado y la vida queda en 38/38 (50 × 0.75). Falta probar en juego el efecto en combate y sigilo.
+
 ## Configuración fuera de la carpeta del juego
 
-- `Documents\Assassin's Creed Unity\ACU.ini`: 2560x1440, `WindowMode=1`. Original en `backups\ACU.ini.firstlaunch`.
-- Overlay de Ubisoft Connect apagado (`%LOCALAPPDATA%\Ubisoft Game Launcher\settings.yaml`, original en `backups\ubisoft-settings.yaml.orig`): su sondeo D3D10/11/12 coincidía con un crash en `amdxc64.dll`.
+- `Documents\Assassin's Creed Unity\ACU.ini`: 2560x1440, `WindowMode=2`. Originales en `backups\ACU.ini.*`.
+  - `WindowMode`: 0 = ventana, 2 = pantalla completa. Usar 2: en ventana sin bordes sobre el 4K de la iGPU los videos Bink salen en el tercio central estirados.
+  - El juego siempre abre en el monitor principal de Windows; `MonitorDesc` no lo mueve. Al salir reescribe `RefreshRate=60`.
+- Overlay de Ubisoft Connect: `%LOCALAPPDATA%\Ubisoft Game Launcher\settings.yaml` → `overlay: enabled: false` y `forceunhookgame: true` (originales en `backups\ubisoft-settings.yaml.orig` y `.pre-unhook`). UC solo relee el archivo al reiniciarse, lo reactiva al actualizarse y aun apagado sigue inyectando `overlay64.dll`: apagarlo también desde su interfaz (Configuración → General). No matar `upc.exe` a la fuerza: invalida la sesión y pide la contraseña.
 - `HKCU\Software\Microsoft\DirectX\UserGpuPreferences`: ACU.exe fijado a la RX 7800 XT.
+
+## Crash al arrancar (conocido)
+
+`ACU.exe` crashea con `0xc0000409` en `amdxc64.dll` (driver D3D12 de AMD) en los primeros ~40 s, mientras algo sondea `D3D12CreateDevice` en todas las GPU (ver `ReShade.log`). Con el overlay de Ubisoft prendido pasa casi siempre; apagado, en ~2 de cada 12 arranques, igual con DX11 que con DXVK y con o sin ACUHardcore. Ya en partida no se vio ningún crash. Si pasa, volver a lanzar.
+
+Sospechosos que cargan en el juego: `overlay64.dll` (Ubisoft) y `amdihk64.dll` (hook de Radeon Software). Para descartarlos: apagar el overlay en la interfaz de UC y, en Adrenalin, crear un perfil para ACU sin overlay de métricas, AFMF, HYPR-RX ni Anti-Lag. Depurar con cdb no sirve: el DRM corta la sesión con una excepción de paso único y deja a UC colgado.
+
+## DXVK (opcional)
+
+`pwsh -File tools\dxvk-toggle.ps1 -Mode On|Off|Status` con el juego cerrado. `On` copia DXVK desde `staging\dxvk`, encadena ReShade → DXVK (`[PROXY]` en `ReShade.ini`) y aplica las claves de LOD del mod 285 de Nexus en `ACU.ini` (respaldo en `backups\ACU.ini.pre-dxvk`). `Off` deshace todo. Se niega a tocar archivos que no coincidan con `staging`.
+
+Resultado: funciona con ReShade encima (imagen correcta en capturas F13, más de 7 min en partida sin fallos) y mejora el LOD lejano, a cambio de ~10 % de FPS (~55 contra ~60 en DX11). Queda **apagado** por defecto: con VSync a 60/75 Hz, DX11 va más parejo. Activarlo si molesta el pop-in de edificios y gente a distancia.
 
 ## Desinstalar
 
-Borrar de la carpeta del juego: `version.dll`, `dxgi.dll`, `ReShade.ini`, `ReShade.log`, `ReShadePreset.ini`, `ACUFixes\`, `reshade-shaders\`, `reshade-presets\`. Restaurar los dos archivos de `backups\` si se quiere volver al estado anterior.
+1. `pwsh -File tools\dxvk-toggle.ps1 -Mode Off` si DXVK está activo.
+2. Borrar de la carpeta del juego: `version.dll`, `dxgi.dll`, `ReShade.ini`, `ReShade.log`, `ReShadePreset.ini`, `ACUFixes\`, `reshade-shaders\`, `reshade-presets\`.
+3. Devolver los videos de `backups\videos-intro\` y, si se quiere, los archivos de `backups\`.
 
 ## Herramientas
 
-- `tools/acu-test.ps1` (correr con `pwsh`): lanza el juego, captura la ventana, envía teclas, se aborta si vuelve el usuario y guarda logs en `screenshots/run-*`.
-- `tools/wgc-snap.py <hwnd> <png>`: captura una sola ventana con Windows.Graphics.Capture (venv en `%LOCALAPPDATA%\acu-modding\venv`, paquete `windows-capture`). PrintWindow da negro con el juego; el arnés lo usa solo de respaldo.
+Todo con `pwsh` (PowerShell 7). Las capturas usan Windows.Graphics.Capture (venv en `%LOCALAPPDATA%\acu-modding\venv`, paquete `windows-capture`); PrintWindow da negro con el juego.
+
+- `tools/acu-run.ps1 -OutDir <dir> [-SpamKey ENTER] [-SpamSeconds 45]`: lanza el juego, pulsa una tecla cada pocos segundos, captura cada 6 s, arma `sheet.png` y avisa si el juego se cierra. Con ENTER y los videos quitados se está en partida a los ~70 s.
+- `tools/acu-keys.ps1 -Keys "ENTER,WAIT2500,F13" [-Snap <png>]`: teclas con scancode real (DirectInput ignora el scancode 0). En los menús confirma ENTER, no Espacio.
+- `tools/acu-click.ps1 -X -Y [-Wheel n] [-Snap <png>]`: clic o rueda en coordenadas de una captura de 1280 px de ancho.
+- `tools/acu-test.ps1`: arnés con espera de inactividad y aborto si vuelve el usuario; `-NoUserGuard` solo si el usuario pide probar estando presente.
+- `tools/wgc-snap.py <hwnd> <png>`: captura una ventana. Con DXVK la captura WGC sale lavada; para ver la imagen real usar F13 de ReShade.
+- `tools/wgc-fps.py <hwnd> <segundos>`: cuenta cuadros WGC. Sirve para comparar, no como valor absoluto: lee ~0.63 de lo que muestra ReShade.
 - `tools/build-hardcore.ps1 [-Deploy]`: pruebas de lógica + build del plugin con BuildTools 2026 (v145). Necesita las libs de CommonLibACU en `src/ACUFixes` (HEAD) y `Common_PluginSide` en `src/ACUFixes-v0.9.3` (ver `docs/RE-MAP-hardcore.md`, sección Build).
+- `tools/tests/`: `parse-check.ps1` (sintaxis de todos los scripts) e `ini-file-check.ps1`.
 - `docs/RE-MAP-hardcore.md`: direcciones y estructuras usadas por el plugin.
+
+## Rendimiento medido (1440p, calidad máxima, RX 7800 XT)
+
+| Modo | FPS (overlay de ReShade) |
+|---|---|
+| DX11 + ReShade con TurboGI | ~60 (GPU al 90 %) |
+| DX11 sin efectos | ~69 |
+| DXVK + LOD + ReShade | ~55 (90 % de DX11 según WGC) |
 
 ## Licencias
 

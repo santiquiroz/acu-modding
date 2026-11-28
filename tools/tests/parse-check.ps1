@@ -1,11 +1,7 @@
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-$paths = @(
-    (Join-Path $PSScriptRoot '..\dxvk-toggle.ps1'),
-    (Join-Path $PSScriptRoot '..\IniFile.psm1'),
-    (Join-Path $PSScriptRoot 'ini-file-check.ps1')
-)
+$paths = @(Get-ChildItem (Join-Path $PSScriptRoot '..') -File -Include *.ps1, *.psm1 -Recurse | ForEach-Object FullName)
 $failures = [System.Collections.Generic.List[string]]::new()
 
 foreach ($path in $paths) {

@@ -78,6 +78,9 @@ public static class AcuTestNative
     [DllImport("user32.dll")]
     public static extern void keybd_event(byte virtualKey, byte scanCode, uint flags, UIntPtr extraInfo);
 
+    [DllImport("user32.dll")]
+    public static extern uint MapVirtualKey(uint code, uint mapType);
+
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool PrintWindow(IntPtr hWnd, IntPtr hdcBlt, uint flags);
 
@@ -258,8 +261,11 @@ function Send-Key {
 
     [void][AcuTestNative]::SetForegroundWindow($Handle)
     [long]$sendTick = [Environment]::TickCount64
-    [AcuTestNative]::keybd_event([byte]$VirtualKey, [byte]0, [uint32]0, [UIntPtr]::Zero)
-    [AcuTestNative]::keybd_event([byte]$VirtualKey, [byte]0, [uint32]2, [UIntPtr]::Zero)
+    # DirectInput ignores scan code 0 and sub-frame presses
+    $scan = [byte][AcuTestNative]::MapVirtualKey([uint32]$VirtualKey, 0)
+    [AcuTestNative]::keybd_event([byte]$VirtualKey, $scan, [uint32]0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 90
+    [AcuTestNative]::keybd_event([byte]$VirtualKey, $scan, [uint32]2, [UIntPtr]::Zero)
     $sendTick
 }
 

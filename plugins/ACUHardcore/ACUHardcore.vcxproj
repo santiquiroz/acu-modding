@@ -102,6 +102,9 @@
     <ClCompile Include="src\HealthTweaks.cpp" />
     <ClCompile Include="src\PerceptionTweaks.cpp" />
     <ClCompile Include="src\HardcoreMenu.cpp" />
+    <ClCompile Include="src\DxDiagBlock.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
     <ClCompile Include="src\main.cpp" />
   </ItemGroup>
   <ItemGroup>
@@ -113,6 +116,7 @@
     <ClInclude Include="src\HealthTweaks.h" />
     <ClInclude Include="src\PerceptionTweaks.h" />
     <ClInclude Include="src\HardcoreMenu.h" />
+    <ClInclude Include="src\DxDiagBlock.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

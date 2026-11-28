@@ -37,11 +37,17 @@ Verificado en partida (Realista): los 16 campos del equipo cambian al valor espe
 - Overlay de Ubisoft Connect: `%LOCALAPPDATA%\Ubisoft Game Launcher\settings.yaml` → `overlay: enabled: false` y `forceunhookgame: true` (originales en `backups\ubisoft-settings.yaml.orig` y `.pre-unhook`). UC solo relee el archivo al reiniciarse, lo reactiva al actualizarse y aun apagado sigue inyectando `overlay64.dll`: apagarlo también desde su interfaz (Configuración → General). No matar `upc.exe` a la fuerza: invalida la sesión y pide la contraseña.
 - `HKCU\Software\Microsoft\DirectX\UserGpuPreferences`: ACU.exe fijado a la RX 7800 XT.
 
-## Crash al arrancar (conocido)
+## Crash al arrancar (resuelto por ACUHardcore)
 
-`ACU.exe` crashea con `0xc0000409` en `amdxc64.dll` (driver D3D12 de AMD) en los primeros ~40 s, mientras algo sondea `D3D12CreateDevice` en todas las GPU (ver `ReShade.log`). Con el overlay de Ubisoft prendido pasa casi siempre; apagado, en ~2 de cada 12 arranques, igual con DX11 que con DXVK y con o sin ACUHardcore. Ya en partida no se vio ningún crash. Si pasa, volver a lanzar.
+Síntoma: `ACU.exe` se cerraba con `0xc0000409` en `amdxc64.dll` en los primeros ~30-60 s, en 2 a 5 de cada 6 arranques. Ya en partida no fallaba.
 
-Sospechosos que cargan en el juego: `overlay64.dll` (Ubisoft) y `amdihk64.dll` (hook de Radeon Software). Para descartarlos: apagar el overlay en la interfaz de UC y, en Adrenalin, crear un perfil para ACU sin overlay de métricas, AFMF, HYPR-RX ni Anti-Lag. Depurar con cdb no sirve: el DRM corta la sesión con una excepción de paso único y deja a UC colgado.
+Causa (minidumps de `%LOCALAPPDATA%\CrashDumps`): el juego pide información de hardware a DxDiag. `dxdiagn!GetExtraDisplayInfo` crea dispositivos D3D10/11/12 en cada GPU, y el driver D3D12 de AMD revienta en `amdxc64!OpenAdapter12` → `GetSettingsBlobsAll`, tanto en la 7800 XT como en la iGPU. De ahí venían los ~144 `D3D12CreateDevice` y ~80 `D3D11CreateDevice` de `ReShade.log`. No lo causan ReShade, ACUFixes, el overlay de Ubisoft, AFMF ni DXVK (descartados uno a uno).
+
+Arreglo: al cargar, ACUHardcore parchea `dxdiagn!DllGetClassObject` para que el proveedor de DxDiag no se pueda crear (`src/DxDiagBlock.cpp`). Siempre activo, aunque el plugin esté en Vanilla. Escribe `ACUHardcore-dxdiag.log` junto al DLL (`DxDiag block: installed`). Con el bloqueo, `ReShade.log` muestra 0 `D3D12CreateDevice`.
+
+`tools/acu-launch.ps1 [-MaxTries 5]` relanza el juego si se cierra en el primer minuto, por si acaso.
+
+Depurar con cdb en vivo no sirve: el DRM corta la sesión con una excepción de paso único y deja a UC colgado.
 
 ## DXVK (opcional)
 

@@ -5,6 +5,9 @@
 #include "GearStatsTweaks.h"
 #include "HealthTweaks.h"
 #include "PerceptionTweaks.h"
+#include "DxDiagBlock.h"
+
+#include <fstream>
 
 #include "ACU/ACUGetSingletons.h"
 #include "ACU/AvatarGearManager.h"
@@ -83,6 +86,9 @@ public:
 
     bool InitStage_WhenCodePatchesAreSafeToApply(ACUPluginLoaderInterface&) override
     {
+        const bool blocked = InstallDxDiagBlock();
+        std::ofstream log(AbsolutePathInThisDLLDirectory("ACUHardcore-dxdiag.log"));
+        log << "DxDiag block: " << (blocked ? "installed" : "FAILED") << "\n";
         return true;
     }
 

@@ -11,6 +11,11 @@ if ($LASTEXITCODE -ne 0) { throw "tests: compilación falló ($LASTEXITCODE)" }
 & "$testsOut\HardcoreLogicTests.exe"
 if ($LASTEXITCODE -ne 0) { throw "tests: fallaron ($LASTEXITCODE)" }
 
+cl /nologo /std:c++20 /EHsc /W4 /WX "/Fe$testsOut\DxDiagBlockTests.exe" "/Fo$testsOut\\" "$root\plugins\ACUHardcore\tests\DxDiagBlockTests.cpp" "$root\plugins\ACUHardcore\src\DxDiagBlock.cpp" ole32.lib
+if ($LASTEXITCODE -ne 0) { throw "dxdiag tests: compilación falló ($LASTEXITCODE)" }
+& "$testsOut\DxDiagBlockTests.exe"
+if ($LASTEXITCODE -ne 0) { throw "dxdiag tests: fallaron ($LASTEXITCODE)" }
+
 msbuild "$root\plugins\ACUHardcore\ACUHardcore.vcxproj" -nologo -v:minimal -m `
     -p:Configuration=Release -p:Platform=x64 -p:PlatformToolset=v145
 if ($LASTEXITCODE -ne 0) { throw "plugin: build falló ($LASTEXITCODE)" }

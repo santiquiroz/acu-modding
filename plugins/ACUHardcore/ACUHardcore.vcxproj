@@ -105,6 +105,9 @@
     <ClCompile Include="src\DxDiagBlock.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
+    <ClCompile Include="src\BorderlessWindow.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
     <ClCompile Include="src\main.cpp" />
   </ItemGroup>
   <ItemGroup>
@@ -117,6 +120,7 @@
     <ClInclude Include="src\PerceptionTweaks.h" />
     <ClInclude Include="src\HardcoreMenu.h" />
     <ClInclude Include="src\DxDiagBlock.h" />
+    <ClInclude Include="src\BorderlessWindow.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

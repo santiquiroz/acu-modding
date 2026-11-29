@@ -16,6 +16,11 @@ if ($LASTEXITCODE -ne 0) { throw "dxdiag tests: compilación falló ($LASTEXITCO
 & "$testsOut\DxDiagBlockTests.exe"
 if ($LASTEXITCODE -ne 0) { throw "dxdiag tests: fallaron ($LASTEXITCODE)" }
 
+cl /nologo /std:c++20 /EHsc /W4 /WX "/Fe$testsOut\BorderlessWindowTests.exe" "/Fo$testsOut\\" "$root\plugins\ACUHardcore\tests\BorderlessWindowTests.cpp" "$root\plugins\ACUHardcore\src\BorderlessWindow.cpp" user32.lib
+if ($LASTEXITCODE -ne 0) { throw "borderless tests: compilación falló ($LASTEXITCODE)" }
+& "$testsOut\BorderlessWindowTests.exe"
+if ($LASTEXITCODE -ne 0) { throw "borderless tests: fallaron ($LASTEXITCODE)" }
+
 msbuild "$root\plugins\ACUHardcore\ACUHardcore.vcxproj" -nologo -v:minimal -m `
     -p:Configuration=Release -p:Platform=x64 -p:PlatformToolset=v145
 if ($LASTEXITCODE -ne 0) { throw "plugin: build falló ($LASTEXITCODE)" }

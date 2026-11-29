@@ -6,6 +6,7 @@
 #include "HealthTweaks.h"
 #include "PerceptionTweaks.h"
 #include "DxDiagBlock.h"
+#include "BorderlessWindow.h"
 
 #include <fstream>
 
@@ -89,6 +90,7 @@ public:
         const bool blocked = InstallDxDiagBlock();
         std::ofstream log(AbsolutePathInThisDLLDirectory("ACUHardcore-dxdiag.log"));
         log << "DxDiag block: " << (blocked ? "installed" : "FAILED") << "\n";
+        StartBorderlessWatcher();
         return true;
     }
 

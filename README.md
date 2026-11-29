@@ -49,7 +49,7 @@ Descargados con la sesión del usuario a `downloads\nexus\<id>-<nombre>\` (fuera
 | Mod (Nexus) | Cómo quedó |
 |---|---|
 | 366 Asset Overrides 0.1.1 | `AssetOverrides.dll` en `ACUFixes\plugins\` |
-| 240 HardShadow Repair 5.0 | Variante UHD (París, Versalles, Belle Époque) en `AssetOverrides\HardShadow-UHD`. Pide sombras en Alto, no Suave: `ShadowQuality=1` en `ACU.ini` (antes 2, respaldo `backups\ACU.ini.pre-hardshadow`) |
+| 240 HardShadow Repair 5.0 | Variante UHD (París, Versalles, Belle Époque) en `AssetOverrides\HardShadow-UHD`. Pide sombras en Alto, no Suave: `ShadowQuality=1` en `ACU.ini` y `SHADOWS` = 1 en `GFXSettings.ACU.xml` (UTF-16 sin BOM), con el juego cerrado: si solo se cambia el ini, al salir vuelve a 2. Respaldos `backups\ACU.ini.pre-hardshadow` y `GFXSettings.ACU.xml.pre-hardshadow` |
 | 125 Physics Patch 0.0.2 (archivo principal) | Una carpeta por `.forge` de origen (`Physics-Paris`, `-ParisAssets`, `-Versailles`, `-VersaillesAssets`, `-DLC10`, `-SaintDenis`): 88 de los 90 nombres repetidos son idénticos. Faltan los opcionales de Belle Époque/WW2 y Medieval/Prólogo |
 | 108 4k Improved Story Characters | Reemplaza 3 `.forge` enteros (no es un mod de `.data`) |
 

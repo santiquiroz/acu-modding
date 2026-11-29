@@ -58,7 +58,7 @@ tiempo de ejecución, desde un plugin de ACUFixes.
    `Unmap` y ver si la imagen se mueve.
 4. **Prueba de resolución interna**: escena a menor tamaño con la UI nativa (ruta
    "stretching" del motor, o redirigir la capa 1045 a un target nativo en D3D11).
-5. **Decisión**: si 1-3 salen, se conecta a OptiScaler (el plugin le entrega las entradas
+5. **Decisión**: si 1-4 salen, se conecta a OptiScaler (el plugin le entrega las entradas
    como si el juego usara un escalador) y se mide FSR 4.1, frame generation y NR antes
    de escalar. Si alguna falla sin alternativa, se para y se documenta.
 

@@ -62,11 +62,53 @@ tiempo de ejecución, desde un plugin de ACUFixes.
    del contexto inmediato con el depth de escena son composiciones a pantalla completa y, si se
    corren, la imagen se desplaza el doble. La capa de UI tiene su propio depth 2x MSAA y no se
    toca. Medido con `tools/img-shift.py --bands` (ancho de la franja que deja el corrimiento).
+   *Pero rompe la iluminación* (2026-11-29, `tools/acu-upscale-test.ps1 -Jitter`): un jitter fijo de
+   0.4/0.3 px, sin FSR, ya quema la imagen y deja manchas negras en superficies al sol (parece acné de
+   sombra: la luz diferida reconstruye la posición desde el depth como si no hubiera jitter). Pasa igual
+   si solo se corre la pasada del G-buffer (5 targets: 29 28 29 28 26). Para que sirva, el jitter tiene
+   que ir en la proyección que usan los shaders, y esa matriz no apareció. **FSR corre sin jitter**:
+   antialiasa con los vectores de movimiento, sin información subpíxel extra. El jitter queda como
+   opción experimental (`jitter` en `ACUUpscale-fsr.txt`).
 4. **Prueba de resolución interna**: escena a menor tamaño con la UI nativa (ruta
    "stretching" del motor, o redirigir la capa 1045 a un target nativo en D3D11).
 5. **Decisión**: si 1-4 salen, se conecta a OptiScaler (el plugin le entrega las entradas
    como si el juego usara un escalador) y se mide FSR 4.1, frame generation y NR antes
    de escalar. Si alguna falla sin alternativa, se para y se documenta.
+
+## Resultado: FSR 4.1 como AA nativo (2026-11-29)
+
+`plugins/ACUUpscale` lo hace sin OptiScaler: puente D3D11 → D3D12 con texturas compartidas y el proveedor
+FSR 4.1.2 del cargador de FidelityFX. Entradas: color 5 antes de la UI (al borrar la capa de UI 1045),
+depth de escena (invertido, cleared a 0), vectores de movimiento de cámara calculados por compute
+(VP actual → anterior, column-major) y jitter 0. Se activa con Insert → ACUUpscale o con
+`ACUUpscale-fsr.txt`. Pide `AntiAliasingMode=0` (con MSAA el depth tiene 4 muestras y el plugin avisa).
+
+Medido con el volcado de cuadro (`ACUUpscale-dumpframe.txt` → `tools/fsr-frame-dump.py`, entrada y
+salida del mismo cuadro más un paneo de cámara con el mouse):
+
+| Qué | Resultado |
+|---|---|
+| Vectores de movimiento | paneo real 9 px, vector medio 8.6-9.1 px; error de reproyección 17.4 → 5.7 (sin → con vectores) |
+| Color | salida contra entrada 4 de 255 de diferencia media, sin sesgo. El flag `FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB` la sube a 15 y oscurece: apagado (`srgbflag` lo prende) |
+| Alfa | FSR escribe en el alfa algo parecido a la luma; el juego deja 0. Se devuelve solo el RGB de FSR con el alfa original (compute de mezcla) |
+| Nitidez | sin afilado la imagen queda blanda en movimiento; `sharp=0.5` (por defecto) recupera el detalle |
+| FPS (AA=0, tejado) | ~55 con FSR contra ~69 sin FSR (~3.7 ms); MSAA 4x del juego (AA=3) da ~43 |
+| Cámara | la VP leída al grabar la escena y al evaluar coinciden en 600 de 600 cuadros; jitter ejecutado sin retraso |
+
+Trampas encontradas: una ventana sin bordes más grande que la resolución del juego (2576x1479 con
+escena a 2560x1440) hacía que nada coincidiera con el swapchain; el tamaño de escena sale ahora del
+target HDR que se dibuja con depth (`SceneSize`).
+
+Pendiente: jitter real (fase 3) y resolución interna (fase 4); frame generation (ver abajo).
+
+## Frame generation
+
+FSR frame generation (FidelityFX) es solo D3D12/Vulkan y trabaja reemplazando el swapchain: en un juego
+D3D11 habría que interceptar la creación del swapchain, presentar desde un swapchain D3D12 propio con un
+back buffer falso para el juego, y pasar cada cuadro (con y sin UI), depth y vectores al lado D3D12,
+sin romper ReShade ni el overlay de ACUFixes, que enganchan el `Present` de D3D11. Es otro proyecto.
+Hoy la vía que funciona en D3D11 es AFMF 2 del driver de AMD (Adrenalin → Juegos → ACU → AMD Fluid
+Motion Frames), sin código; necesita ~60 fps de base, que FSR como AA nativo deja.
 
 ## Restricciones
 

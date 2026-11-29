@@ -11,7 +11,9 @@ Mods para Assassin's Creed Unity (Ubisoft Connect, 1.5.0) en este PC: más reali
 | `version.dll`, `ACUFixes\` | ACUFixes 0.9.3 (cargador de plugins, menú Insert, arreglos de parkour y combate) |
 | `ACUFixes\plugins\ACUHardcore.dll`, `ACUHardcore-config.json` | Plugin propio de dificultad (ver abajo y `plugins/ACUHardcore`) |
 | `dxgi.dll`, `ReShade.ini`, `reshade-shaders\`, `reshade-presets\` | ReShade 6.8.0 con GI en espacio de pantalla (TurboGI o NGLighting), MXAO, SOLARIS, SMAA, Clarity y nitidez |
-| `d3d11.dll`, `dxgi_dxvk.dll`, `dxvk.conf`, `commandline.txt` | DXVK 3.2 + arreglo de LOD (activo; se apaga con `tools/dxvk-toggle.ps1 -Mode Off`, ver DXVK) |
+| `ACUFixes\plugins\ACUUpscale.dll`, `ACUUpscale-fidelityfx\` | Plugin propio: FSR 4.1 como antialiasing nativo (ver abajo y `plugins/ACUUpscale`) |
+| `amd-nr.addon64`, `amd-nr.ini`, `dlssnr_*` | Addon OpenNR de ReShade (filtro neural). Apagado al arrancar (`StartOn=0`), Ctrl+Fin lo prende; a 1440p baja a 7-13 fps |
+| DXVK (`d3d11.dll`, `dxgi_dxvk.dll`, `dxvk.conf`) | **Apagado** desde 2026-11-29: ACUUpscale necesita D3D11 nativo. Se vuelve a prender con `tools/dxvk-toggle.ps1 -Mode On` (ver DXVK) |
 | `ACUFixes\plugins\AssetOverrides.dll`, `AssetOverrides\`, `AssetOverrides-config.json` | Asset Overrides 0.1.1 (Nexus 366) con sombras y física de Nexus, ver Mods de Nexus |
 | `DataPC_SharedGroup_00/01/02.forge` | **Reemplazados** por 4k Improved Story Characters (Nexus 108). Originales en `backups\forge-originals\` |
 
@@ -67,6 +69,22 @@ Se abre con Insert → "Toggle menu" junto a `ACUHardcore.dll`. Presets Vanilla,
 
 Verificado en partida (Realista): los 16 campos del equipo cambian al valor esperado y la vida queda en 38/38 (50 × 0.75). Falta probar en juego el efecto en combate y sigilo.
 
+## Plugin ACUUpscale (FSR 4.1)
+
+Insert → `ACUUpscale.dll`: casilla "FSR 4 (AA nativo)" y slider "Nitidez" (0.5 por defecto). Pide **Anti-Aliasing apagado** en las opciones gráficas (`AntiAliasingMode=0`); con MSAA el plugin avisa y no evalúa.
+
+Qué hace: copia el color de la escena antes de la UI, el depth y unos vectores de movimiento de cámara (calculados por compute desde el depth y la VP actual y anterior) a texturas compartidas con un dispositivo D3D12, corre FSR 4.1.2 del cargador de FidelityFX a 2560x1440 → 2560x1440 y devuelve solo el RGB al juego. No escala: reemplaza al MSAA. Sin jitter de cámara, porque correr el viewport rompe la luz diferida del juego (ver `docs/upscale-plan.md`).
+
+| AA=0, tejado, 1440p | FPS (`ACUUpscale-fps.txt`) |
+|---|---|
+| Sin FSR (sin antialiasing) | ~69 |
+| FSR 4.1 AA nativo | ~55 |
+| MSAA 4x del juego (AA=3) | ~43 |
+
+El menú escribe `ACUFixes\plugins\ACUUpscale-fsr.txt` (`on sharp=0.5`; sin archivo = apagado). Opciones de diagnóstico en el mismo archivo: `noreverse`, `nomotion`, `srgbflag`, `evalcamera`, `jitter`, `noapply`. Las DLL de FidelityFX van en `plugins\ACUUpscale-fidelityfx\` porque el cargador de ACUFixes ofrece como plugin toda DLL de `plugins\`.
+
+Frame generation: la de FidelityFX es solo D3D12 y exige reemplazar el swapchain (otro proyecto). En D3D11 la vía es AFMF 2 del driver (Adrenalin → Juegos → ACU), que pide ~60 fps de base.
+
 ## Configuración fuera de la carpeta del juego
 
 - `Documents\Assassin's Creed Unity\ACU.ini`: 2560x1440, `MonitorDesc=\\.\DISPLAY2` (el Sceptre; Windows renumeró los monitores y `DISPLAY1` pasó a ser el 4K de abajo). Originales en `backups\ACU.ini.*`.
@@ -93,7 +111,7 @@ Depurar con cdb en vivo no sirve: el DRM corta la sesión con una excepción de 
 
 `pwsh -File tools\dxvk-toggle.ps1 -Mode On|Off|Status` con el juego cerrado. `On` copia DXVK desde `staging\dxvk`, encadena ReShade → DXVK (`[PROXY]` en `ReShade.ini`) y aplica las claves de LOD del mod 285 de Nexus en `ACU.ini` (respaldo en `backups\ACU.ini.pre-dxvk`). `Off` deshace todo. Se niega a tocar archivos que no coincidan con `staging`.
 
-Resultado: funciona con ReShade encima (imagen correcta en capturas F13, más de 7 min en partida sin fallos) y mejora el LOD lejano, a cambio de ~10 % de FPS (~55 contra ~60 en DX11). **Activo** desde 2026-11-28 por elección del usuario (prefiere menos pop-in de edificios y gente a distancia). Para volver a DX11, más parejo con VSync a 60/75 Hz: `-Mode Off`.
+Resultado: funciona con ReShade encima (imagen correcta en capturas F13, más de 7 min en partida sin fallos) y mejora el LOD lejano, a cambio de ~10 % de FPS (~55 contra ~60 en DX11). Estuvo activo desde 2026-11-28 (menos pop-in de edificios y gente a distancia); **apagado** desde 2026-11-29 porque ACUUpscale necesita D3D11 nativo. No conviven.
 
 `dxvk.conf` (vive en `staging\dxvk\`, fuera de git; `dxvk-toggle` lo copia): `dxgi.maxDeviceMemory = 8192`, `dxgi.maxSharedMemory = 16384`, `dxgi.tearFree = True`.
 
@@ -108,13 +126,17 @@ Resultado: funciona con ReShade encima (imagen correcta en capturas F13, más de
 Todo con `pwsh` (PowerShell 7). Las capturas usan Windows.Graphics.Capture (venv en `%LOCALAPPDATA%\acu-modding\venv`, paquete `windows-capture`); PrintWindow da negro con el juego.
 
 - `tools/acu-run.ps1 -OutDir <dir> [-SpamKey ENTER] [-SpamSeconds 45]`: lanza el juego, pulsa una tecla cada pocos segundos, captura cada 6 s, arma `sheet.png` y avisa si el juego se cierra. Con ENTER y los videos quitados se está en partida a los ~70 s.
-- `tools/acu-keys.ps1 -Keys "ENTER,WAIT2500,F13" [-Snap <png>]`: teclas con scancode real (DirectInput ignora el scancode 0). En los menús confirma ENTER, no Espacio.
+- `tools/acu-keys.ps1 -Keys "ENTER,WAIT2500,F13" [-Snap <png>]`: teclas con scancode real (DirectInput ignora el scancode 0). En los menús confirma ENTER, no Espacio. `PAN900*3000` mueve el mouse 900 px en 3 s (paneo de cámara). Se corta si el juego deja de tener el foco: nunca manda teclas a otra ventana.
 - `tools/acu-click.ps1 -X -Y [-Wheel n] [-Snap <png>]`: clic o rueda en coordenadas de una captura de 1280 px de ancho.
 - `tools/acu-ab.ps1 [-Steps "nombre:F14,nombre:F15"] [-SettleSeconds 35] [-OutCsv <csv>]`: con el juego en partida, cambia de preset por tecla (`PresetShortcutKeys`/`PresetShortcutPaths` en `ReShade.ini`), mide % de GPU y FPS WGC y saca captura F13 de cada variante.
 - `tools/acu-test.ps1`: arnés con espera de inactividad y aborto si vuelve el usuario; `-NoUserGuard` solo si el usuario pide probar estando presente.
 - `tools/wgc-snap.py <hwnd> <png>`: captura una ventana. Con DXVK la captura WGC sale lavada; para ver la imagen real usar F13 de ReShade.
 - `tools/wgc-fps.py <hwnd> <segundos>`: cuenta cuadros WGC. Sirve para comparar, no como valor absoluto: lee ~0.63 de lo que muestra ReShade.
 - `tools/build-hardcore.ps1 [-Deploy]`: pruebas de lógica + build del plugin con BuildTools 2026 (v145). Necesita las libs de CommonLibACU en `src/ACUFixes` (HEAD) y `Common_PluginSide` en `src/ACUFixes-v0.9.3` (ver `docs/RE-MAP-hardcore.md`, sección Build).
+- `tools/build-upscale.ps1 [-Deploy]`: pruebas de lógica + build de ACUUpscale. `-Deploy` copia el plugin y las DLL de FidelityFX (de `ACU_FFX_DLL_DIR` o un build local del SDK) a `plugins\ACUUpscale-fidelityfx\`.
+- `tools/acu-upscale-test.ps1 [-Deploy] [-Fsr "on;off"] [-AaMode n] [-Jitter "x y"] [-DumpFrame]`: arnés de ACUUpscale. Reinicia el juego si hace falta, entra en partida, prueba cada variante con capturas y FPS. `-DumpFrame` pide un volcado de entrada/salida de FSR durante un paneo y lo analiza.
+- `tools/fsr-frame-dump.py <dir> <ancho> <alto> [--png]`: lee el volcado (`ACUUpscale-dumpframe.txt` lo dispara): diferencia entrada/salida, energía de bordes, alfa, error de reproyección con y sin vectores, y corrimiento medido por correlación de fase contra el vector medio. `--selftest` prueba el analizador.
+- `tools/img-shift.py <a.png> <b.png> x y ancho alto`: corrimiento entre dos capturas por correlación de fase en ese recuadro. `--bands <png>`: ancho de la franja negra de cada borde.
 - `tools/tests/`: `parse-check.ps1` (sintaxis de todos los scripts) e `ini-file-check.ps1`.
 - `docs/RE-MAP-hardcore.md`: direcciones y estructuras usadas por el plugin.
 

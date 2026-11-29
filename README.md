@@ -10,14 +10,14 @@ Mods para Assassin's Creed Unity (Ubisoft Connect, 1.5.0) en este PC: más reali
 |---|---|
 | `version.dll`, `ACUFixes\` | ACUFixes 0.9.3 (cargador de plugins, menú Insert, arreglos de parkour y combate) |
 | `ACUFixes\plugins\ACUHardcore.dll`, `ACUHardcore-config.json` | Plugin propio de dificultad (ver abajo y `plugins/ACUHardcore`) |
-| `dxgi.dll`, `ReShade.ini`, `reshade-shaders\`, `reshade-presets\` | ReShade 6.8.0 con GI en espacio de pantalla (TurboGI o NGLighting), MXAO, SOLARIS, SMAA, Clarity, grano y nitidez |
+| `dxgi.dll`, `ReShade.ini`, `reshade-shaders\`, `reshade-presets\` | ReShade 6.8.0 con GI en espacio de pantalla (TurboGI o NGLighting), MXAO, SOLARIS, SMAA, Clarity y nitidez |
 | `d3d11.dll`, `dxgi_dxvk.dll`, `dxvk.conf`, `commandline.txt` | DXVK 3.2 + arreglo de LOD (activo; se apaga con `tools/dxvk-toggle.ps1 -Mode Off`, ver DXVK) |
 | `ACUFixes\plugins\AssetOverrides.dll`, `AssetOverrides\`, `AssetOverrides-config.json` | Asset Overrides 0.1.1 (Nexus 366) con sombras y física de Nexus, ver Mods de Nexus |
 | `DataPC_SharedGroup_00/01/02.forge` | **Reemplazados** por 4k Improved Story Characters (Nexus 108). Originales en `backups\forge-originals\` |
 
 Teclas: Insert = menú de ACUFixes y plugins, Inicio = overlay de ReShade, Bloq Despl = efectos sí/no, F13 (124) = captura de ReShade (guarda Before/After en `screenshots\`).
 
-Presets de ReShade (copia en `reshade-presets/`): el activo es `ACU-Fotorrealista.ini` (TurboGI + MXAO + SOLARIS + Clarity 0.25 + grano 0.12). Alternativas: `ACU-Realista-TurboGI.ini` (sin Clarity ni grano) y `ACU-Realista-NGLighting.ini`. Se cambian en el overlay (Inicio) o con `PresetPath` en `ReShade.ini`.
+Presets de ReShade (copia en `reshade-presets/`): el activo es `ACU-Fotorrealista.ini` (TurboGI + MXAO + SOLARIS + Clarity 0.25 + nitidez). Alternativas: `ACU-Realista-TurboGI.ini` (sin Clarity ni grano) y `ACU-Realista-NGLighting.ini`. Se cambian en el overlay (Inicio) o con `PresetPath` en `ReShade.ini`.
 
 ## Pruebas gráficas (2026-11-28)
 
@@ -26,7 +26,7 @@ Raytracing por hardware no es posible: ACU es DX11 sin DXR y RTX Remix solo enga
 | Variante | FPS WGC | Resultado |
 |---|---|---|
 | Base (TurboGI + MXAO + SOLARIS) | 45.2 | Referencia |
-| + Clarity 0.25 + grano 0.12 | 42.7 | Más relieve en piedra y fachadas. **Elegida** |
+| + Clarity 0.25 + grano 0.12 | 42.7 | Más relieve en piedra y fachadas. **Elegida**, pero el grano se quitó el 2026-11-29 (ver abajo) |
 | + qUINT SSR (reflejos) | 43.3 | Sin cambio visible en piedra seca; probar con lluvia |
 | NGLighting en vez de TurboGI | 43.4 | Casi igual |
 | YASSGI en vez de TurboGI | 43.1 | Aclara sombras y aplana el contraste |
@@ -37,6 +37,8 @@ Raytracing por hardware no es posible: ACU es DX11 sin DXR y RTX Remix solo enga
 | `Tessellation=1` en `ACU.ini` | 45.7 | Sin cambio visible en esta escena ni costo; queda activa |
 
 En esta escena las diferencias de GI son sutiles; se notarían más en interiores y de noche.
+
+Grano quitado (2026-11-29): Crystallis (`Zenteon_FilmGrain.fx`) simula granos de plata, y en píxeles casi negros cada grano sale como un punto brillante aislado (hasta 112/255 en una pantalla de carga) que la curva gamma realza y Sharpen convierte en cruz. Se veían como puntos quemados en pantallas y escenas oscuras. Si se quiere grano, que sea uno de ruido gaussiano y puesto después de Sharpen.
 
 Videos de inicio: los 32 `.bk2` de logos y avisos (`UbisoftLogo`, `pc_TWIMTBP`, `2secACUlogo`, `AbstergoLogo`, y `warning_disclaimer` / `pc_WarningSaving` de cada idioma) están movidos a `backups\videos-intro\` con su ruta relativa. El menú aparece a los ~18 s. Para restaurarlos, devolverlos a `videos\` del juego.
 

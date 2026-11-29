@@ -425,6 +425,8 @@ $OutDir = [System.IO.Path]::GetFullPath($OutDir)
 $started = [DateTimeOffset]::Now
 $startedString = $started.ToString('o')
 $ollamaToggle = Join-Path $env:USERPROFILE '.claude\scripts\ollama-gpu-toggle.ps1'
+# The user may have paused Ollama on purpose; only bring it back if this run stopped it.
+$ollamaWasRunning = [bool](Get-Process -Name 'ollama', 'ollama app' -ErrorAction SilentlyContinue)
 $gameProcess = $null
 $result = 'fail'
 $exitCode = 4
@@ -564,7 +566,7 @@ try {
 }
 finally {
     try {
-        & $ollamaToggle resume
+        if ($ollamaWasRunning) { & $ollamaToggle resume }
     }
     catch {
         Write-Output "WARN: no se pudo reanudar Ollama: $($_.Exception.Message)"

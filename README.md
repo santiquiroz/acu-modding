@@ -11,7 +11,9 @@ Mods para Assassin's Creed Unity (Ubisoft Connect, 1.5.0) en este PC: más reali
 | `version.dll`, `ACUFixes\` | ACUFixes 0.9.3 (cargador de plugins, menú Insert, arreglos de parkour y combate) |
 | `ACUFixes\plugins\ACUHardcore.dll`, `ACUHardcore-config.json` | Plugin propio de dificultad (ver abajo y `plugins/ACUHardcore`) |
 | `dxgi.dll`, `ReShade.ini`, `reshade-shaders\`, `reshade-presets\` | ReShade 6.8.0 con GI en espacio de pantalla (TurboGI o NGLighting), MXAO, SOLARIS, SMAA, Clarity, grano y nitidez |
-| `d3d11.dll`, `dxgi_dxvk.dll`, `dxvk.conf`, `commandline.txt` | DXVK 3.2 + arreglo de LOD, solo si se activa con `tools/dxvk-toggle.ps1` (ver DXVK) |
+| `d3d11.dll`, `dxgi_dxvk.dll`, `dxvk.conf`, `commandline.txt` | DXVK 3.2 + arreglo de LOD (activo; se apaga con `tools/dxvk-toggle.ps1 -Mode Off`, ver DXVK) |
+| `ACUFixes\plugins\AssetOverrides.dll`, `AssetOverrides\`, `AssetOverrides-config.json` | Asset Overrides 0.1.1 (Nexus 366) con sombras y física de Nexus, ver Mods de Nexus |
+| `DataPC_SharedGroup_00/01/02.forge` | **Reemplazados** por 4k Improved Story Characters (Nexus 108). Originales en `backups\forge-originals\` |
 
 Teclas: Insert = menú de ACUFixes y plugins, Inicio = overlay de ReShade, Bloq Despl = efectos sí/no, F13 (124) = captura de ReShade (guarda Before/After en `screenshots\`).
 
@@ -37,6 +39,21 @@ Raytracing por hardware no es posible: ACU es DX11 sin DXR y RTX Remix solo enga
 En esta escena las diferencias de GI son sutiles; se notarían más en interiores y de noche.
 
 Videos de inicio: los 32 `.bk2` de logos y avisos (`UbisoftLogo`, `pc_TWIMTBP`, `2secACUlogo`, `AbstergoLogo`, y `warning_disclaimer` / `pc_WarningSaving` de cada idioma) están movidos a `backups\videos-intro\` con su ruta relativa. El menú aparece a los ~18 s. Para restaurarlos, devolverlos a `videos\` del juego.
+
+## Mods de Nexus (2026-11-28)
+
+Descargados con la sesión del usuario a `downloads\nexus\<id>-<nombre>\` (fuera de git). Asset Overrides carga mods de AnvilToolkit (`.data`) en tiempo de ejecución, sin reempaquetar los `.forge`: cada mod va en `ACUFixes\plugins\AssetOverrides\<Mod>\Datapacks\`, y el orden está en `AssetOverrides\load_order.json` (`[{"Name": "<carpeta>", "Enable": true}]`, formato leído del código en NameTaken3125/AssetOverrides-ACUnity). `AssetOverrides-config.json` con `enableOnStartup: true`. También se ve y cambia en Insert → AssetOverrides.dll.
+
+| Mod (Nexus) | Cómo quedó |
+|---|---|
+| 366 Asset Overrides 0.1.1 | `AssetOverrides.dll` en `ACUFixes\plugins\` |
+| 240 HardShadow Repair 5.0 | Variante UHD (París, Versalles, Belle Époque) en `AssetOverrides\HardShadow-UHD`. Pide sombras en Alto, no Suave: `ShadowQuality=1` en `ACU.ini` (antes 2, respaldo `backups\ACU.ini.pre-hardshadow`) |
+| 125 Physics Patch 0.0.2 (archivo principal) | Una carpeta por `.forge` de origen (`Physics-Paris`, `-ParisAssets`, `-Versailles`, `-VersaillesAssets`, `-DLC10`, `-SaintDenis`): 88 de los 90 nombres repetidos son idénticos. Faltan los opcionales de Belle Époque/WW2 y Medieval/Prólogo |
+| 108 4k Improved Story Characters | Reemplaza 3 `.forge` enteros (no es un mod de `.data`) |
+
+No instalados: la tabla de Cheat Engine de NPCs (240) y Toggle HUD (3DMigoto choca con DXVK).
+
+Desinstalar: borrar `AssetOverrides.dll`, `AssetOverrides\` y `AssetOverrides-config.json` de `ACUFixes\plugins\`; devolver los `.forge` de `backups\forge-originals\` y `ShadowQuality=2`. "Verificar archivos" en Ubisoft Connect también restaura los `.forge`.
 
 ## Plugin ACUHardcore
 
@@ -72,13 +89,13 @@ Depurar con cdb en vivo no sirve: el DRM corta la sesión con una excepción de 
 
 `pwsh -File tools\dxvk-toggle.ps1 -Mode On|Off|Status` con el juego cerrado. `On` copia DXVK desde `staging\dxvk`, encadena ReShade → DXVK (`[PROXY]` en `ReShade.ini`) y aplica las claves de LOD del mod 285 de Nexus en `ACU.ini` (respaldo en `backups\ACU.ini.pre-dxvk`). `Off` deshace todo. Se niega a tocar archivos que no coincidan con `staging`.
 
-Resultado: funciona con ReShade encima (imagen correcta en capturas F13, más de 7 min en partida sin fallos) y mejora el LOD lejano, a cambio de ~10 % de FPS (~55 contra ~60 en DX11). Queda **apagado** por defecto: con VSync a 60/75 Hz, DX11 va más parejo. Activarlo si molesta el pop-in de edificios y gente a distancia.
+Resultado: funciona con ReShade encima (imagen correcta en capturas F13, más de 7 min en partida sin fallos) y mejora el LOD lejano, a cambio de ~10 % de FPS (~55 contra ~60 en DX11). **Activo** desde 2026-11-28 por elección del usuario (prefiere menos pop-in de edificios y gente a distancia). Para volver a DX11, más parejo con VSync a 60/75 Hz: `-Mode Off`.
 
 ## Desinstalar
 
 1. `pwsh -File tools\dxvk-toggle.ps1 -Mode Off` si DXVK está activo.
 2. Borrar de la carpeta del juego: `version.dll`, `dxgi.dll`, `ReShade.ini`, `ReShade.log`, `ReShadePreset.ini`, `ACUFixes\`, `reshade-shaders\`, `reshade-presets\`.
-3. Devolver los videos de `backups\videos-intro\` y, si se quiere, los archivos de `backups\`.
+3. Devolver los videos de `backups\videos-intro\`, los `.forge` de `backups\forge-originals\` y, si se quiere, los demás archivos de `backups\`.
 
 ## Herramientas
 

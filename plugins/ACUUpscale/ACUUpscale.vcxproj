@@ -56,7 +56,7 @@
       <Optimization>Disabled</Optimization>
       <SDLCheck>true</SDLCheck>
       <ConformanceMode>true</ConformanceMode>
-      <AdditionalIncludeDirectories>$(ProjectDir)src;$(AcuSrc)CommonLibACU\ACU-RE\vmath;$(AcuSrc)CommonLibACU\ACU-RE\inc;$(AcuSrc)CommonLibACU\DearImGui\inc;$(AcuSrc)CommonLibACU\Serialization\include;$(AcuSrc)CommonLibACU\AutoAssemblerKinda\include;$(AcuApiSrc)CommonLibACU\Common_PluginSide\public_headers;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)src;$(ProjectDir)..\..\third_party\fidelityfx-sdk-2.3.0\api\include;$(ProjectDir)..\..\third_party\fidelityfx-sdk-2.3.0\upscalers\include;$(AcuSrc)CommonLibACU\ACU-RE\vmath;$(AcuSrc)CommonLibACU\ACU-RE\inc;$(AcuSrc)CommonLibACU\DearImGui\inc;$(AcuSrc)CommonLibACU\Serialization\include;$(AcuSrc)CommonLibACU\AutoAssemblerKinda\include;$(AcuApiSrc)CommonLibACU\Common_PluginSide\public_headers;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PrecompiledHeader>Use</PrecompiledHeader>
       <PrecompiledHeaderFile>pch.h</PrecompiledHeaderFile>
       <LanguageStandard>stdcpp20</LanguageStandard>
@@ -78,7 +78,7 @@
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <SDLCheck>true</SDLCheck>
       <ConformanceMode>true</ConformanceMode>
-      <AdditionalIncludeDirectories>$(ProjectDir)src;$(AcuSrc)CommonLibACU\ACU-RE\vmath;$(AcuSrc)CommonLibACU\ACU-RE\inc;$(AcuSrc)CommonLibACU\DearImGui\inc;$(AcuSrc)CommonLibACU\Serialization\include;$(AcuSrc)CommonLibACU\AutoAssemblerKinda\include;$(AcuApiSrc)CommonLibACU\Common_PluginSide\public_headers;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)src;$(ProjectDir)..\..\third_party\fidelityfx-sdk-2.3.0\api\include;$(ProjectDir)..\..\third_party\fidelityfx-sdk-2.3.0\upscalers\include;$(AcuSrc)CommonLibACU\ACU-RE\vmath;$(AcuSrc)CommonLibACU\ACU-RE\inc;$(AcuSrc)CommonLibACU\DearImGui\inc;$(AcuSrc)CommonLibACU\Serialization\include;$(AcuSrc)CommonLibACU\AutoAssemblerKinda\include;$(AcuApiSrc)CommonLibACU\Common_PluginSide\public_headers;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <PrecompiledHeader>Use</PrecompiledHeader>
       <PrecompiledHeaderFile>pch.h</PrecompiledHeaderFile>
       <LanguageStandard>stdcpp20</LanguageStandard>
@@ -102,7 +102,15 @@
     <ClCompile Include="src\ProbeFormat.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
+    <ClCompile Include="src\UpscaleMath.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
     <ClCompile Include="src\FrameProbe.cpp" />
+    <ClCompile Include="src\PluginRuntime.cpp" />
+    <ClCompile Include="src\CameraJitter.cpp" />
+    <ClCompile Include="src\FrameStats.cpp" />
+    <ClCompile Include="src\FsrBridge.cpp" />
+    <ClCompile Include="src\UpscalePass.cpp" />
     <ClCompile Include="src\D3D11VtableIndices.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
@@ -110,7 +118,13 @@
   <ItemGroup>
     <ClInclude Include="src\pch.h" />
     <ClInclude Include="src\ProbeFormat.h" />
+    <ClInclude Include="src\UpscaleMath.h" />
     <ClInclude Include="src\FrameProbe.h" />
+    <ClInclude Include="src\PluginRuntime.h" />
+    <ClInclude Include="src\CameraJitter.h" />
+    <ClInclude Include="src\FrameStats.h" />
+    <ClInclude Include="src\FsrBridge.h" />
+    <ClInclude Include="src\UpscalePass.h" />
     <ClInclude Include="src\D3D11VtableIndices.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

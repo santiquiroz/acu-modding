@@ -1,0 +1,20 @@
+#pragma once
+#include <array>
+#include <cstdint>
+#include <optional>
+#include <string_view>
+
+#include "ProbeFormat.h"
+
+struct PixelOffset { float x; float y; };
+
+std::optional<PixelOffset> ParseJitterSpec(std::string_view text);
+
+float Halton(uint32_t index, uint32_t base);
+uint32_t JitterPhaseCount(uint32_t renderWidth, uint32_t outputWidth);
+PixelOffset HaltonJitter(uint32_t frameIndex, uint32_t phaseCount);
+
+// Matrix16 holds vmath's column-major storage: element (row, column) is m[column * 4 + row], points are columns.
+Matrix16 Multiply(const Matrix16& a, const Matrix16& b);
+std::optional<Matrix16> Invert(const Matrix16& matrix);
+std::array<float, 4> TransformPoint(const Matrix16& matrix, float x, float y, float z);

@@ -1,0 +1,443 @@
+#include "pch.h"
+
+#include "FsrBridge.h"
+#include "PluginRuntime.h"
+#include "Common_Plugins/Common_PluginSide.h"
+
+#include <d3d11_4.h>
+#include <d3d12.h>
+#include <dxgi1_2.h>
+#include <wrl/client.h>
+
+#include <array>
+#include <cstdlib>
+#include <string>
+#include <vector>
+
+#include <ffx_api.h>
+// ffx_api_loader.h only compiles its GetProcAddress body when MSBuild's _WINDOWS is defined.
+#ifndef _WINDOWS
+#define _WINDOWS
+#endif
+#include <ffx_api_loader.h>
+#include <ffx_api_types.h>
+#include <dx12/ffx_api_dx12.h>
+#include <ffx_upscale.h>
+
+#pragma comment(lib, "d3d12.lib")
+
+using Microsoft::WRL::ComPtr;
+
+namespace
+{
+constexpr UINT kFramesInFlight = 2;
+constexpr float kMetersPerUnit = 1.0f;
+
+struct SharedTexture
+{
+    ComPtr<ID3D11Texture2D> d3d11;
+    ComPtr<ID3D12Resource> d3d12;
+};
+
+struct Provider
+{
+    uint64_t id;
+    std::string name;
+};
+
+struct Bridge
+{
+    ComPtr<ID3D11Device5> device11;
+    ComPtr<ID3D11DeviceContext4> context11;
+    ComPtr<ID3D11Fence> fence11;
+    ComPtr<ID3D12Device> device12;
+    ComPtr<ID3D12CommandQueue> queue;
+    std::array<ComPtr<ID3D12CommandAllocator>, kFramesInFlight> allocators;
+    std::array<UINT64, kFramesInFlight> allocatorFence{};
+    ComPtr<ID3D12GraphicsCommandList> list;
+    ComPtr<ID3D12Fence> fence12;
+    HANDLE fenceEvent = nullptr;
+    UINT64 fenceValue = 0;
+    UINT frameIndex = 0;
+    SharedTexture color, depth, motion, output;
+    unsigned renderWidth = 0, renderHeight = 0, outputWidth = 0, outputHeight = 0;
+    HMODULE loader = nullptr;
+    ffxFunctions fn{};
+    ffxContext context = nullptr;
+    bool contextDepthInverted = false;
+    std::vector<Provider> providers;
+    std::string provider;
+    bool initialized = false;
+    bool failed = false;
+    std::string status = "not started";
+};
+
+Bridge g;
+
+bool Fail(const std::string& why)
+{
+    g.failed = true;
+    g.status = "failed: " + why;
+    Log("FSR bridge " + g.status);
+    return false;
+}
+
+int MajorVersion(const std::string& name)
+{
+    for (size_t i = 0; i < name.size(); ++i)
+    {
+        if (name[i] >= '0' && name[i] <= '9')
+        {
+            return std::atoi(name.c_str() + i);
+        }
+    }
+    return -1;
+}
+
+void FfxMessage(uint32_t type, const wchar_t* message)
+{
+    std::string text;
+    for (const wchar_t* c = message; c && *c; ++c)
+    {
+        text += static_cast<char>(*c < 128 ? *c : '?');
+    }
+    Log("FSR message " + std::to_string(type) + ": " + text);
+}
+
+bool CreateD3D12(ID3D11DeviceContext* immediate)
+{
+    ComPtr<ID3D11Device> device;
+    immediate->GetDevice(&device);
+    if (FAILED(device.As(&g.device11)) || FAILED(immediate->QueryInterface(IID_PPV_ARGS(&g.context11))))
+    {
+        return Fail("ID3D11Device5 or ID3D11DeviceContext4 unavailable");
+    }
+    ComPtr<IDXGIDevice> dxgiDevice;
+    ComPtr<IDXGIAdapter> adapter;
+    if (FAILED(device.As(&dxgiDevice)) || FAILED(dxgiDevice->GetAdapter(&adapter)))
+    {
+        return Fail("no DXGI adapter");
+    }
+    if (FAILED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&g.device12))))
+    {
+        return Fail("D3D12CreateDevice");
+    }
+    D3D12_COMMAND_QUEUE_DESC queueDesc{D3D12_COMMAND_LIST_TYPE_DIRECT};
+    if (FAILED(g.device12->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(&g.queue))))
+    {
+        return Fail("CreateCommandQueue");
+    }
+    for (auto& allocator : g.allocators)
+    {
+        if (FAILED(g.device12->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator))))
+        {
+            return Fail("CreateCommandAllocator");
+        }
+    }
+    if (FAILED(g.device12->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, g.allocators[0].Get(), nullptr, IID_PPV_ARGS(&g.list))))
+    {
+        return Fail("CreateCommandList");
+    }
+    g.list->Close();
+    return true;
+}
+
+bool CreateSharedFence()
+{
+    if (FAILED(g.device12->CreateFence(0, D3D12_FENCE_FLAG_SHARED, IID_PPV_ARGS(&g.fence12))))
+    {
+        return Fail("CreateFence");
+    }
+    HANDLE handle = nullptr;
+    if (FAILED(g.device12->CreateSharedHandle(g.fence12.Get(), nullptr, GENERIC_ALL, nullptr, &handle)))
+    {
+        return Fail("fence CreateSharedHandle");
+    }
+    const HRESULT opened = g.device11->OpenSharedFence(handle, IID_PPV_ARGS(&g.fence11));
+    CloseHandle(handle);
+    if (FAILED(opened))
+    {
+        return Fail("OpenSharedFence");
+    }
+    g.fenceEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    return true;
+}
+
+// The loader looks providers up by bare name; a module already loaded under that name wins the search,
+// so loading them from our folder first avoids touching the process-wide DLL search path.
+void PreloadProviderDlls()
+{
+    for (const char* name : {"amd_fidelityfx_upscaler_dx12.dll", "amd_fidelityfx_dx12.dll"})
+    {
+        const std::wstring path = AbsolutePathInThisDLLDirectory(name).wstring();
+        if (LoadLibraryExW(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH))
+        {
+            Log(std::string("FSR preloaded ") + name);
+        }
+    }
+}
+
+bool LoadProviders()
+{
+    PreloadProviderDlls();
+    const std::wstring path = AbsolutePathInThisDLLDirectory("amd_fidelityfx_loader_dx12.dll").wstring();
+    g.loader = LoadLibraryExW(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+    if (!g.loader)
+    {
+        return Fail("amd_fidelityfx_loader_dx12.dll not found next to ACUUpscale.dll");
+    }
+    ffxLoadFunctions(&g.fn, g.loader);
+    if (!g.fn.CreateContext || !g.fn.Dispatch || !g.fn.Query || !g.fn.DestroyContext)
+    {
+        return Fail("loader exports missing");
+    }
+    uint64_t count = 0;
+    ffxQueryDescGetVersions query{};
+    query.header.type = FFX_API_QUERY_DESC_TYPE_GET_VERSIONS;
+    query.createDescType = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
+    query.device = g.device12.Get();
+    query.outputCount = &count;
+    if (g.fn.Query(nullptr, &query.header) != FFX_API_RETURN_OK || count == 0)
+    {
+        return Fail("no upscaler providers (is amd_fidelityfx_upscaler_dx12.dll next to the loader?)");
+    }
+    std::vector<uint64_t> ids(count);
+    std::vector<const char*> names(count);
+    query.versionIds = ids.data();
+    query.versionNames = names.data();
+    if (g.fn.Query(nullptr, &query.header) != FFX_API_RETURN_OK)
+    {
+        return Fail("provider query");
+    }
+    for (uint64_t i = 0; i < count; ++i)
+    {
+        g.providers.push_back({ids[i], names[i] ? names[i] : ""});
+        Log("FSR provider: " + g.providers.back().name);
+    }
+    return true;
+}
+
+bool Initialize(ID3D11DeviceContext* immediate)
+{
+    if (g.initialized || g.failed)
+    {
+        return g.initialized;
+    }
+    g.initialized = CreateD3D12(immediate) && CreateSharedFence() && LoadProviders();
+    return g.initialized;
+}
+
+void WaitForGpu(UINT64 value)
+{
+    if (g.fence12->GetCompletedValue() < value)
+    {
+        g.fence12->SetEventOnCompletion(value, g.fenceEvent);
+        WaitForSingleObject(g.fenceEvent, 2000);
+    }
+}
+
+bool CreateSharedTexture(SharedTexture& texture, unsigned width, unsigned height, DXGI_FORMAT format, bool unordered)
+{
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = width;
+    desc.Height = height;
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = format;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | (unordered ? D3D11_BIND_UNORDERED_ACCESS : 0);
+    desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED;
+    texture = {};
+    if (FAILED(g.device11->CreateTexture2D(&desc, nullptr, &texture.d3d11)))
+    {
+        return Fail("shared CreateTexture2D");
+    }
+    ComPtr<IDXGIResource1> resource;
+    HANDLE handle = nullptr;
+    if (FAILED(texture.d3d11.As(&resource))
+        || FAILED(resource->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, nullptr, &handle)))
+    {
+        return Fail("texture CreateSharedHandle");
+    }
+    const HRESULT opened = g.device12->OpenSharedHandle(handle, IID_PPV_ARGS(&texture.d3d12));
+    CloseHandle(handle);
+    return SUCCEEDED(opened) || Fail("OpenSharedHandle");
+}
+
+bool EnsureTextures(const FsrBridge::Frame& frame)
+{
+    if (g.renderWidth == frame.renderWidth && g.renderHeight == frame.renderHeight
+        && g.outputWidth == frame.outputWidth && g.outputHeight == frame.outputHeight)
+    {
+        return true;
+    }
+    WaitForGpu(g.fenceValue);
+    g.renderWidth = frame.renderWidth;
+    g.renderHeight = frame.renderHeight;
+    g.outputWidth = frame.outputWidth;
+    g.outputHeight = frame.outputHeight;
+    return CreateSharedTexture(g.color, g.renderWidth, g.renderHeight, DXGI_FORMAT_R8G8B8A8_UNORM, false)
+        && CreateSharedTexture(g.depth, g.renderWidth, g.renderHeight, DXGI_FORMAT_R32_FLOAT, false)
+        && CreateSharedTexture(g.motion, g.renderWidth, g.renderHeight, DXGI_FORMAT_R16G16_FLOAT, false)
+        && CreateSharedTexture(g.output, g.outputWidth, g.outputHeight, DXGI_FORMAT_R8G8B8A8_UNORM, true);
+}
+
+uint64_t ChooseProvider()
+{
+    for (const Provider& provider : g.providers)
+    {
+        if (MajorVersion(provider.name) == 4)
+        {
+            g.provider = provider.name;
+            return provider.id;
+        }
+    }
+    g.provider = g.providers.front().name;
+    return 0;
+}
+
+bool EnsureContext(const FsrBridge::Frame& frame, bool sizeChanged)
+{
+    if (g.context && !sizeChanged && g.contextDepthInverted == frame.depthInverted)
+    {
+        return true;
+    }
+    if (g.context)
+    {
+        WaitForGpu(g.fenceValue);
+        g.fn.DestroyContext(&g.context, nullptr);
+        g.context = nullptr;
+    }
+    ffxCreateContextDescUpscale upscale{};
+    upscale.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
+    // The game hands over tonemapped LDR color: no auto exposure (FSR then uses exposure 1).
+    upscale.flags = FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE
+        | (frame.depthInverted ? FFX_UPSCALE_ENABLE_DEPTH_INVERTED : 0);
+    upscale.maxRenderSize = {frame.renderWidth, frame.renderHeight};
+    upscale.maxUpscaleSize = {frame.outputWidth, frame.outputHeight};
+    upscale.fpMessage = &FfxMessage;
+    ffxCreateBackendDX12Desc backend{};
+    backend.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_BACKEND_DX12;
+    backend.device = g.device12.Get();
+    upscale.header.pNext = &backend.header;
+    ffxOverrideVersion version{};
+    if (const uint64_t id = ChooseProvider())
+    {
+        version.header.type = FFX_API_DESC_TYPE_OVERRIDE_VERSION;
+        version.versionId = id;
+        backend.header.pNext = &version.header;
+    }
+    if (g.fn.CreateContext(&g.context, &upscale.header, nullptr) != FFX_API_RETURN_OK)
+    {
+        g.context = nullptr;
+        return Fail("CreateContext with provider " + g.provider);
+    }
+    g.contextDepthInverted = frame.depthInverted;
+    g.status = "FSR " + g.provider + " " + std::to_string(frame.renderWidth) + "x" + std::to_string(frame.renderHeight)
+        + " -> " + std::to_string(frame.outputWidth) + "x" + std::to_string(frame.outputHeight);
+    Log("FSR context created: " + g.status);
+    return true;
+}
+
+void Transition(std::array<D3D12_RESOURCE_BARRIER, 4>& barriers, D3D12_RESOURCE_STATES from[4], D3D12_RESOURCE_STATES to[4])
+{
+    ID3D12Resource* resources[4] = {g.color.d3d12.Get(), g.depth.d3d12.Get(), g.motion.d3d12.Get(), g.output.d3d12.Get()};
+    for (size_t i = 0; i < barriers.size(); ++i)
+    {
+        barriers[i] = {};
+        barriers[i].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        barriers[i].Transition.pResource = resources[i];
+        barriers[i].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        barriers[i].Transition.StateBefore = from[i];
+        barriers[i].Transition.StateAfter = to[i];
+    }
+    g.list->ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
+}
+
+ffxDispatchDescUpscale DispatchDesc(const FsrBridge::Frame& frame)
+{
+    ffxDispatchDescUpscale dispatch{};
+    dispatch.header.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE;
+    dispatch.commandList = g.list.Get();
+    dispatch.color = ffxApiGetResourceDX12(g.color.d3d12.Get(), FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ);
+    dispatch.depth = ffxApiGetResourceDX12(g.depth.d3d12.Get(), FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ);
+    dispatch.motionVectors = ffxApiGetResourceDX12(g.motion.d3d12.Get(), FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ);
+    dispatch.output = ffxApiGetResourceDX12(g.output.d3d12.Get(), FFX_API_RESOURCE_STATE_UNORDERED_ACCESS);
+    dispatch.jitterOffset = {frame.jitterX, frame.jitterY};
+    dispatch.motionVectorScale = {1.0f, 1.0f};
+    dispatch.renderSize = {frame.renderWidth, frame.renderHeight};
+    dispatch.upscaleSize = {frame.outputWidth, frame.outputHeight};
+    dispatch.frameTimeDelta = frame.frameMs;
+    dispatch.preExposure = 1.0f;
+    dispatch.reset = frame.reset;
+    dispatch.cameraNear = frame.nearZ;
+    dispatch.cameraFar = frame.farZ;
+    dispatch.cameraFovAngleVertical = frame.fovY;
+    dispatch.viewSpaceToMetersFactor = kMetersPerUnit;
+    return dispatch;
+}
+
+bool RecordDispatch(const FsrBridge::Frame& frame)
+{
+    const UINT slot = g.frameIndex % kFramesInFlight;
+    WaitForGpu(g.allocatorFence[slot]);
+    g.allocators[slot]->Reset();
+    g.list->Reset(g.allocators[slot].Get(), nullptr);
+    constexpr auto read = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    D3D12_RESOURCE_STATES common[4] = {D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_COMMON};
+    D3D12_RESOURCE_STATES working[4] = {read, read, read, D3D12_RESOURCE_STATE_UNORDERED_ACCESS};
+    std::array<D3D12_RESOURCE_BARRIER, 4> barriers{};
+    Transition(barriers, common, working);
+    ffxDispatchDescUpscale dispatch = DispatchDesc(frame);
+    const ffxReturnCode_t result = g.fn.Dispatch(&g.context, &dispatch.header);
+    Transition(barriers, working, common);
+    g.list->Close();
+    if (result != FFX_API_RETURN_OK)
+    {
+        return Fail("Dispatch returned " + std::to_string(result));
+    }
+    ID3D12CommandList* lists[] = {g.list.Get()};
+    g.queue->ExecuteCommandLists(1, lists);
+    return true;
+}
+
+bool RunOnGpu(ID3D11DeviceContext* immediate, const FsrBridge::Frame& frame)
+{
+    immediate->CopyResource(g.color.d3d11.Get(), frame.color);
+    immediate->CopyResource(g.depth.d3d11.Get(), frame.depth);
+    immediate->CopyResource(g.motion.d3d11.Get(), frame.motion);
+    g.context11->Signal(g.fence11.Get(), ++g.fenceValue);
+    immediate->Flush();
+    g.queue->Wait(g.fence12.Get(), g.fenceValue);
+    if (!RecordDispatch(frame))
+    {
+        return false;
+    }
+    g.queue->Signal(g.fence12.Get(), ++g.fenceValue);
+    g.allocatorFence[g.frameIndex % kFramesInFlight] = g.fenceValue;
+    ++g.frameIndex;
+    g.context11->Wait(g.fence11.Get(), g.fenceValue);
+    immediate->CopyResource(frame.output, g.output.d3d11.Get());
+    return true;
+}
+}
+
+namespace FsrBridge
+{
+bool Evaluate(ID3D11DeviceContext* immediate, const Frame& frame)
+{
+    if (!Initialize(immediate))
+    {
+        return false;
+    }
+    const bool sizeChanged = g.renderWidth != frame.renderWidth || g.outputWidth != frame.outputWidth
+        || g.renderHeight != frame.renderHeight || g.outputHeight != frame.outputHeight;
+    return EnsureTextures(frame) && EnsureContext(frame, sizeChanged) && RunOnGpu(immediate, frame);
+}
+
+std::string Status()
+{
+    return g.status;
+}
+}

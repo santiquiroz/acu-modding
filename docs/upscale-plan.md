@@ -55,7 +55,13 @@ tiempo de ejecución, desde un plugin de ACUFixes.
 2. **Modos de AA**: medir fps y capturar con AA 0, 1 y 4 (juego cerrado para editar). Saber si
    el cuadro pasa a 1 muestra y si algún modo crea vectores de movimiento.
 3. **Prueba de desplazamiento**: mover la VP del constant buffer de 272 bytes varios píxeles en
-   `Unmap` y ver si la imagen se mueve.
+   `Unmap` y ver si la imagen se mueve. *Resultado*: no se mueve (esa VP no es la que usa el
+   G-buffer; buscarla en todos los CB bajó de 63 a 17 fps). Lo que sí funciona es correr el
+   origen del viewport en las pasadas de escena: no depende de cómo empaqueta las matrices y
+   cubre los `Draw*Indirect`. Solo en contextos diferidos (G-buffer, ctx17): todas las pasadas
+   del contexto inmediato con el depth de escena son composiciones a pantalla completa y, si se
+   corren, la imagen se desplaza el doble. La capa de UI tiene su propio depth 2x MSAA y no se
+   toca. Medido con `tools/img-shift.py --bands` (ancho de la franja que deja el corrimiento).
 4. **Prueba de resolución interna**: escena a menor tamaño con la UI nativa (ruta
    "stretching" del motor, o redirigir la capa 1045 a un target nativo en D3D11).
 5. **Decisión**: si 1-4 salen, se conecta a OptiScaler (el plugin le entrega las entradas

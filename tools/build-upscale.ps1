@@ -13,6 +13,13 @@ if ($LASTEXITCODE -ne 0) { throw "ProbeFormat tests: compilación falló ($LASTE
 & $probeExe
 if ($LASTEXITCODE -ne 0) { throw "ProbeFormat tests: fallaron ($LASTEXITCODE)" }
 
+$jitterExe = Join-Path $testsOut 'UpscaleMathTests.exe'
+$jitterObj = '/Fo' + $testsOut + '\'
+cl '/nologo' '/std:c++20' '/EHsc' '/W4' '/WX' ('/Fe' + $jitterExe) $jitterObj "$root\plugins\ACUUpscale\tests\UpscaleMathTests.cpp" "$root\plugins\ACUUpscale\src\UpscaleMath.cpp"
+if ($LASTEXITCODE -ne 0) { throw "UpscaleMath tests: compilación falló ($LASTEXITCODE)" }
+& $jitterExe
+if ($LASTEXITCODE -ne 0) { throw "UpscaleMath tests: fallaron ($LASTEXITCODE)" }
+
 $vtableExe = Join-Path $testsOut 'VtableIndicesTests.exe'
 $vtableObj = '/Fo' + $testsOut + '\'
 cl '/nologo' '/std:c++20' '/EHsc' '/W4' '/WX' ('/Fe' + $vtableExe) $vtableObj "$root\plugins\ACUUpscale\tests\VtableIndicesTests.cpp" "$root\plugins\ACUUpscale\src\D3D11VtableIndices.cpp"
@@ -32,4 +39,11 @@ if ($Deploy) {
     $plugins = 'C:\Program Files (x86)\Ubisoft\Ubisoft Game Launcher\games\Assassin''s Creed Unity\ACUFixes\plugins'
     Copy-Item $dll $plugins -Force
     Write-Output "DEPLOYED $plugins\ACUUpscale.dll"
+    # FidelityFX runtime DLLs are not in the repo (third_party/fidelityfx-sdk-2.3.0/README.md); copy them from a local SDK build.
+    $ffxDir = if ($env:ACU_FFX_DLL_DIR) { $env:ACU_FFX_DLL_DIR } else { 'C:\personal\gow2-recomp\out\build\release' }
+    foreach ($name in 'amd_fidelityfx_loader_dx12.dll', 'amd_fidelityfx_upscaler_dx12.dll', 'amd_fidelityfx_dx12.dll') {
+        $source = Join-Path $ffxDir $name
+        if (Test-Path $source) { Copy-Item $source $plugins -Force; Write-Output "DEPLOYED $plugins\$name" }
+        else { Write-Warning "falta ${source}: FSR no va a cargar" }
+    }
 }

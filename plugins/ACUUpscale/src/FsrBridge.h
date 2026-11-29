@@ -1,0 +1,32 @@
+#pragma once
+
+#include <string>
+
+struct ID3D11DeviceContext;
+struct ID3D11Texture2D;
+
+namespace FsrBridge
+{
+struct Frame
+{
+    ID3D11Texture2D* color = nullptr;   // render size, RGBA8 UNORM, scene before the UI
+    ID3D11Texture2D* depth = nullptr;   // render size, R32_FLOAT device depth
+    ID3D11Texture2D* motion = nullptr;  // render size, R16G16_FLOAT, pixels from current to previous
+    ID3D11Texture2D* output = nullptr;  // output size, RGBA8 UNORM, receives the upscaled image
+    unsigned renderWidth = 0;
+    unsigned renderHeight = 0;
+    unsigned outputWidth = 0;
+    unsigned outputHeight = 0;
+    float jitterX = 0.0f;  // render pixels
+    float jitterY = 0.0f;
+    float frameMs = 16.7f;
+    float nearZ = 0.1f;
+    float farZ = 5000.0f;
+    float fovY = 1.0f;
+    bool depthInverted = false;
+    bool reset = false;
+};
+
+bool Evaluate(ID3D11DeviceContext* immediate, const Frame& frame);
+std::string Status();
+}

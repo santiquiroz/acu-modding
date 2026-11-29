@@ -3,6 +3,7 @@
 #include "FrameProbe.h"
 #include "ProbeFormat.h"
 #include "D3D11VtableIndices.h"
+#include "PluginRuntime.h"
 
 #include <atomic>
 #include <chrono>
@@ -14,7 +15,7 @@
 #include <set>
 #include <sstream>
 
-#include "ACU/HasSwapchain.h"
+#include "ACU/basic_types.h"
 #include "ACU/RenderValuesHolder.h"
 #include "Common_Plugins/Common_PluginSide.h"
 
@@ -81,23 +82,10 @@ void** g_patchedVtable = nullptr;
 std::vector<size_t> g_patchedSlots;
 std::atomic<CaptureState*> g_capture{nullptr};
 
-void Log(const std::string& line)
-{
-    std::ofstream(AbsolutePathInThisDLLDirectory("ACUUpscale.log"), std::ios::app) << line << "\n";
-}
-
 template <typename Fn>
 Fn Original(size_t slot)
 {
     return reinterpret_cast<Fn>(g_originals[slot]);
-}
-
-Matrix16 ToMatrix16(const Matrix4f& source)
-{
-    static_assert(sizeof(Matrix4f) == sizeof(float) * 16);
-    Matrix16 result{};
-    std::memcpy(result.m, &source, sizeof(result.m));
-    return result;
 }
 
 std::optional<MatrixSet> ReadCameraMatrices()
@@ -568,18 +556,6 @@ std::vector<HookEntry> HookTable()
 
 // --- vtable patching -------------------------------------------------------------
 
-bool WriteVtableSlot(void** vtable, size_t slot, void* value)
-{
-    DWORD oldProtect = 0;
-    if (!VirtualProtect(&vtable[slot], sizeof(void*), PAGE_READWRITE, &oldProtect))
-    {
-        return false;
-    }
-    vtable[slot] = value;
-    VirtualProtect(&vtable[slot], sizeof(void*), oldProtect, &oldProtect);
-    return true;
-}
-
 void RestoreVtable()
 {
     for (size_t slot : g_patchedSlots)
@@ -604,24 +580,6 @@ bool PatchVtable(void** vtable)
         g_patchedSlots.push_back(entry.slot);
     }
     return true;
-}
-
-ID3D11DeviceContext* GetImmediateContext()
-{
-    HasSwapchain* holder = HasSwapchain::GetSingleton();
-    if (!holder || !holder->toSwapchain || !holder->toSwapchain->swapchain)
-    {
-        return nullptr;
-    }
-    ID3D11Device* device = nullptr;
-    if (FAILED(holder->toSwapchain->swapchain->GetDevice(__uuidof(ID3D11Device), reinterpret_cast<void**>(&device))))
-    {
-        return nullptr;
-    }
-    ID3D11DeviceContext* context = nullptr;
-    device->GetImmediateContext(&context);
-    device->Release();
-    return context;
 }
 
 // --- output ----------------------------------------------------------------------
@@ -768,6 +726,11 @@ void Tick()
     {
         StartCapture();
     }
+}
+
+bool IsCapturing()
+{
+    return g_capturing.load();
 }
 
 void Shutdown()

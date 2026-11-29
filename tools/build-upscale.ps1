@@ -41,9 +41,14 @@ if ($Deploy) {
     Write-Output "DEPLOYED $plugins\ACUUpscale.dll"
     # FidelityFX runtime DLLs are not in the repo (third_party/fidelityfx-sdk-2.3.0/README.md); copy them from a local SDK build.
     $ffxDir = if ($env:ACU_FFX_DLL_DIR) { $env:ACU_FFX_DLL_DIR } else { 'C:\personal\gow2-recomp\out\build\release' }
+    # Subfolder: the ACUFixes loader lists every DLL in plugins\ as a loadable plugin.
+    $ffxTarget = Join-Path $plugins 'ACUUpscale-fidelityfx'
+    New-Item -ItemType Directory -Force $ffxTarget | Out-Null
     foreach ($name in 'amd_fidelityfx_loader_dx12.dll', 'amd_fidelityfx_upscaler_dx12.dll', 'amd_fidelityfx_dx12.dll') {
         $source = Join-Path $ffxDir $name
-        if (Test-Path $source) { Copy-Item $source $plugins -Force; Write-Output "DEPLOYED $plugins\$name" }
+        if (Test-Path $source) { Copy-Item $source $ffxTarget -Force; Write-Output "DEPLOYED $ffxTarget\$name" }
         else { Write-Warning "falta ${source}: FSR no va a cargar" }
+        $stale = Join-Path $plugins $name
+        if (Test-Path $stale) { Remove-Item $stale -Force; Write-Output "REMOVED $stale" }
     }
 }

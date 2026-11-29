@@ -7,6 +7,7 @@
 #include "FrameProbe.h"
 #include "FsrBridge.h"
 #include "PluginRuntime.h"
+#include "SceneSize.h"
 #include "UpscaleMath.h"
 
 #include <d3dcompiler.h>
@@ -14,8 +15,11 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <set>
 #include <sstream>
 
 #include "Common_Plugins/Common_PluginSide.h"
@@ -31,6 +35,12 @@ constexpr int kDumpEveryEvaluations = 600;
 constexpr UINT kThreadGroupSize = 8;
 constexpr UINT kUiLayerSamples = 2;
 constexpr UINT kDumpPoints = 5;
+constexpr char kFrameDumpTrigger[] = "ACUUpscale-dumpframe.txt";
+constexpr char kControlFile[] = "ACUUpscale-fsr.txt";
+// Measured in game: FSR's native AA is soft while the camera moves; 0.5 brings the detail back without halos.
+constexpr float kDefaultSharpness = 0.5f;
+constexpr int kFrameDumpFrames = 2;
+constexpr UINT kDumpBytesPerPixel = 4;
 
 // Writes FSR's depth input and camera motion vectors (render pixels, current -> previous) from the scene depth.
 constexpr char kMotionShader[] = R"(
@@ -59,12 +69,30 @@ void main(uint3 id : SV_DispatchThreadID)
 }
 )";
 
+// FSR writes its own data into the output's alpha; the game keeps 0 there and reads it back (the image brightens
+// frame after frame), so only FSR's RGB goes back into the scene.
+constexpr char kMergeShader[] = R"(
+Texture2D<float4> Upscaled : register(t0);
+Texture2D<float4> Original : register(t1);
+RWTexture2D<float4> Merged : register(u0);
+[numthreads(8, 8, 1)]
+void main(uint3 id : SV_DispatchThreadID)
+{
+    Merged[id.xy] = float4(Upscaled[id.xy].rgb, Original[id.xy].a);
+}
+)";
+
 struct Options
 {
     bool enabled = false;
     bool reversedDepth = true;
     bool flipJitter = false;
     bool motion = true;
+    bool srgb = false;
+    bool evaluateCamera = false;
+    bool jitter = false;
+    bool apply = true;
+    float sharpness = kDefaultSharpness;
 };
 
 struct MotionParams
@@ -80,7 +108,7 @@ struct MotionParams
 struct ComputeState
 {
     ComPtr<ID3D11ComputeShader> shader;
-    ComPtr<ID3D11ShaderResourceView> view;
+    ID3D11ShaderResourceView* views[2] = {};
     ID3D11UnorderedAccessView* targets[2] = {};
     ComPtr<ID3D11Buffer> constants;
 };
@@ -98,6 +126,13 @@ struct Pass
     ComPtr<ID3D11Texture2D> motion;
     ComPtr<ID3D11UnorderedAccessView> motionTarget;
     ComPtr<ID3D11Texture2D> dumpStaging;
+    ComPtr<ID3D11Texture2D> upscaled;
+    ComPtr<ID3D11ShaderResourceView> upscaledView;
+    ComPtr<ID3D11Texture2D> inputCopy;
+    ComPtr<ID3D11ShaderResourceView> inputCopyView;
+    ComPtr<ID3D11Texture2D> merged;
+    ComPtr<ID3D11UnorderedAccessView> mergedTarget;
+    ComPtr<ID3D11ComputeShader> mergeShader;
     ComPtr<ID3D11ComputeShader> shader;
     ComPtr<ID3D11Buffer> constants;
     UINT width = 0;
@@ -108,6 +143,10 @@ struct Pass
     bool reset = true;
     bool failed = false;
     int evaluations = 0;
+    int frameDumpsLeft = 0;
+    int cameraDiffs = 0;
+    int cameraSamples = 0;
+    int frameDumpIndex = 0;
     std::string lastProblem;
 };
 
@@ -148,18 +187,15 @@ std::optional<D3D11_TEXTURE2D_DESC> TextureDesc(ID3D11View* view, ComPtr<ID3D11T
     return desc;
 }
 
-bool IsOutputSize(const D3D11_TEXTURE2D_DESC& desc)
+bool IsSceneSize(const D3D11_TEXTURE2D_DESC& desc)
 {
-    IDXGISwapChain* swapchain = GameSwapchain();
-    DXGI_SWAP_CHAIN_DESC swap{};
-    return swapchain && SUCCEEDED(swapchain->GetDesc(&swap))
-        && desc.Width == swap.BufferDesc.Width && desc.Height == swap.BufferDesc.Height;
+    return SceneSize::Matches(desc.Width, desc.Height);
 }
 
 bool IsSceneColor(const D3D11_TEXTURE2D_DESC& desc)
 {
     const bool rgba8 = desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM || desc.Format == DXGI_FORMAT_R8G8B8A8_TYPELESS;
-    return rgba8 && desc.SampleDesc.Count == 1 && IsOutputSize(desc);
+    return rgba8 && desc.SampleDesc.Count == 1 && IsSceneSize(desc);
 }
 
 // The scene depth is the one bound with the HDR lighting target; later passes bind other render-size depths
@@ -170,6 +206,7 @@ void TrackSceneTargets(UINT count, ID3D11RenderTargetView* const* views, ID3D11D
     {
         return;
     }
+    SceneSize::Observe(count, views, depth);
     ComPtr<ID3D11Texture2D> target;
     const auto targetDesc = TextureDesc(views[0], target);
     if (!targetDesc)
@@ -182,10 +219,16 @@ void TrackSceneTargets(UINT count, ID3D11RenderTargetView* const* views, ID3D11D
     }
     ComPtr<ID3D11Texture2D> depthTexture;
     const auto depthDesc = depth ? TextureDesc(depth, depthTexture) : std::nullopt;
-    if (depthDesc && targetDesc->Format == DXGI_FORMAT_R16G16B16A16_FLOAT && depthDesc->SampleDesc.Count == 1 && IsOutputSize(*depthDesc))
+    if (!depthDesc || targetDesc->Format != DXGI_FORMAT_R16G16B16A16_FLOAT || !IsSceneSize(*depthDesc))
     {
-        g_pass.sceneDepth = depthTexture;
+        return;
     }
+    if (depthDesc->SampleDesc.Count != 1)
+    {
+        Problem("the scene uses MSAA; FSR needs Anti-Aliasing set to Off in the game's graphics options");
+        return;
+    }
+    g_pass.sceneDepth = depthTexture;
 }
 
 DXGI_FORMAT DepthReadFormat(DXGI_FORMAT format)
@@ -216,6 +259,22 @@ bool CreateTarget(ID3D11Device* device, DXGI_FORMAT format, UINT width, UINT hei
         && SUCCEEDED(device->CreateUnorderedAccessView(texture.Get(), nullptr, &target));
 }
 
+bool CreateReadable(ID3D11Device* device, DXGI_FORMAT format, UINT width, UINT height, ComPtr<ID3D11Texture2D>& texture,
+    ComPtr<ID3D11ShaderResourceView>& view)
+{
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = width;
+    desc.Height = height;
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = format;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    return SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &texture))
+        && SUCCEEDED(device->CreateShaderResourceView(texture.Get(), nullptr, &view));
+}
+
 bool CreateDumpStaging(ID3D11Device* device)
 {
     D3D11_TEXTURE2D_DESC desc{};
@@ -230,14 +289,23 @@ bool CreateDumpStaging(ID3D11Device* device)
     return SUCCEEDED(device->CreateTexture2D(&desc, nullptr, &g_pass.dumpStaging));
 }
 
-bool CreateShader(ID3D11Device* device)
+bool CompileCompute(ID3D11Device* device, const char* source, size_t length, const char* name, ComPtr<ID3D11ComputeShader>& shader)
 {
     ComPtr<ID3DBlob> code;
     ComPtr<ID3DBlob> errors;
-    if (FAILED(D3DCompile(kMotionShader, sizeof(kMotionShader) - 1, "ACUUpscaleMotion", nullptr, nullptr, "main", "cs_5_0",
-            D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors)))
+    if (FAILED(D3DCompile(source, length, name, nullptr, nullptr, "main", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &code, &errors)))
     {
-        Problem(std::string("motion shader failed to compile: ") + (errors ? static_cast<const char*>(errors->GetBufferPointer()) : "?"));
+        Problem(std::string(name) + " failed to compile: " + (errors ? static_cast<const char*>(errors->GetBufferPointer()) : "?"));
+        return false;
+    }
+    return SUCCEEDED(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &shader));
+}
+
+bool CreateShader(ID3D11Device* device)
+{
+    if (!CompileCompute(device, kMotionShader, sizeof(kMotionShader) - 1, "ACUUpscaleMotion", g_pass.shader)
+        || !CompileCompute(device, kMergeShader, sizeof(kMergeShader) - 1, "ACUUpscaleMerge", g_pass.mergeShader))
+    {
         return false;
     }
     D3D11_BUFFER_DESC constants{};
@@ -245,8 +313,7 @@ bool CreateShader(ID3D11Device* device)
     constants.Usage = D3D11_USAGE_DYNAMIC;
     constants.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     constants.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-    return SUCCEEDED(device->CreateComputeShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &g_pass.shader))
-        && SUCCEEDED(device->CreateBuffer(&constants, nullptr, &g_pass.constants));
+    return SUCCEEDED(device->CreateBuffer(&constants, nullptr, &g_pass.constants));
 }
 
 bool EnsureDepthView(ID3D11Device* device)
@@ -289,7 +356,10 @@ bool EnsureResources(ID3D11Device* device, UINT width, UINT height)
         g_pass.height = height;
         g_pass.reset = true;
         if (!CreateTarget(device, DXGI_FORMAT_R32_FLOAT, width, height, g_pass.deviceDepth, g_pass.deviceDepthTarget)
-            || !CreateTarget(device, DXGI_FORMAT_R16G16_FLOAT, width, height, g_pass.motion, g_pass.motionTarget))
+            || !CreateTarget(device, DXGI_FORMAT_R16G16_FLOAT, width, height, g_pass.motion, g_pass.motionTarget)
+            || !CreateTarget(device, DXGI_FORMAT_R8G8B8A8_UNORM, width, height, g_pass.merged, g_pass.mergedTarget)
+            || !CreateReadable(device, DXGI_FORMAT_R8G8B8A8_UNORM, width, height, g_pass.upscaled, g_pass.upscaledView)
+            || !CreateReadable(device, DXGI_FORMAT_R8G8B8A8_UNORM, width, height, g_pass.inputCopy, g_pass.inputCopyView))
         {
             Problem("cannot create depth/motion targets");
             return false;
@@ -302,7 +372,7 @@ ComputeState SaveComputeState(ID3D11DeviceContext* context)
 {
     ComputeState state;
     context->CSGetShader(&state.shader, nullptr, nullptr);
-    context->CSGetShaderResources(0, 1, &state.view);
+    context->CSGetShaderResources(0, 2, state.views);
     context->CSGetUnorderedAccessViews(0, 2, state.targets);
     context->CSGetConstantBuffers(0, 1, &state.constants);
     return state;
@@ -312,11 +382,17 @@ void RestoreComputeState(ID3D11DeviceContext* context, ComputeState& state)
 {
     const UINT keepCounts[2] = {UINT(-1), UINT(-1)};
     context->CSSetShader(state.shader.Get(), nullptr, 0);
-    ID3D11ShaderResourceView* view = state.view.Get();
-    context->CSSetShaderResources(0, 1, &view);
+    context->CSSetShaderResources(0, 2, state.views);
     context->CSSetUnorderedAccessViews(0, 2, state.targets, keepCounts);
     ID3D11Buffer* constants = state.constants.Get();
     context->CSSetConstantBuffers(0, 1, &constants);
+    for (ID3D11ShaderResourceView* view : state.views)
+    {
+        if (view)
+        {
+            view->Release();
+        }
+    }
     for (ID3D11UnorderedAccessView* target : state.targets)
     {
         if (target)
@@ -375,6 +451,23 @@ void DispatchMotion(ID3D11DeviceContext* context)
     RestoreComputeState(context, saved);
 }
 
+void DispatchMerge(ID3D11DeviceContext* context)
+{
+    ComputeState saved = SaveComputeState(context);
+    context->CSSetShader(g_pass.mergeShader.Get(), nullptr, 0);
+    ID3D11ShaderResourceView* views[2] = {g_pass.upscaledView.Get(), g_pass.inputCopyView.Get()};
+    context->CSSetShaderResources(0, 2, views);
+    ID3D11UnorderedAccessView* targets[2] = {g_pass.mergedTarget.Get(), nullptr};
+    context->CSSetUnorderedAccessViews(0, 2, targets, nullptr);
+    context->Dispatch((g_pass.width + kThreadGroupSize - 1) / kThreadGroupSize, (g_pass.height + kThreadGroupSize - 1) / kThreadGroupSize, 1);
+    ID3D11ShaderResourceView* noViews[2] = {};
+    context->CSSetShaderResources(0, 2, noViews);
+    ID3D11UnorderedAccessView* none[2] = {};
+    context->CSSetUnorderedAccessViews(0, 2, none, nullptr);
+    RestoreComputeState(context, saved);
+    context->CopyResource(g_pass.sceneColor.Get(), g_pass.merged.Get());
+}
+
 std::string MatrixText(const Matrix16& matrix)
 {
     std::ostringstream text;
@@ -414,8 +507,57 @@ void DumpDepthAndCamera(ID3D11DeviceContext* context, const Matrix16& viewProjec
     {
         line << "| cam " << MatrixText(*camera);
     }
-    line << "| fov " << ReadCameraFov().value_or(0.0f) << " | " << FsrBridge::Status();
+    line << "| fov " << ReadCameraFov().value_or(0.0f) << " | recorded camera differs from evaluate-time camera in "
+         << g_pass.cameraDiffs << "/" << g_pass.cameraSamples << " frames | " << FsrBridge::Status();
+    g_pass.cameraDiffs = 0;
+    g_pass.cameraSamples = 0;
     Log(line.str());
+}
+
+// Writes the texture's rows as raw 4-byte pixels next to the plugin (tools/fsr-frame-dump.py reads them).
+void SaveTexture(ID3D11DeviceContext* context, ID3D11Texture2D* texture, const std::string& name)
+{
+    D3D11_TEXTURE2D_DESC desc{};
+    texture->GetDesc(&desc);
+    desc.Usage = D3D11_USAGE_STAGING;
+    desc.BindFlags = 0;
+    desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    desc.MiscFlags = 0;
+    ComPtr<ID3D11Device> device;
+    context->GetDevice(&device);
+    ComPtr<ID3D11Texture2D> staging;
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (FAILED(device->CreateTexture2D(&desc, nullptr, &staging)))
+    {
+        Problem("frame dump: cannot create staging for " + name);
+        return;
+    }
+    context->CopyResource(staging.Get(), texture);
+    if (FAILED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)))
+    {
+        Problem("frame dump: cannot map " + name);
+        return;
+    }
+    std::ofstream file(AbsolutePathInThisDLLDirectory("ACUUpscale-frame-" + name + ".raw"), std::ios::binary);
+    const char* bytes = static_cast<const char*>(mapped.pData);
+    for (UINT y = 0; y < desc.Height; ++y)
+    {
+        file.write(bytes + static_cast<size_t>(y) * mapped.RowPitch, static_cast<std::streamsize>(desc.Width) * kDumpBytesPerPixel);
+    }
+    context->Unmap(staging.Get(), 0);
+}
+
+void SaveOutputs(ID3D11DeviceContext* context, PixelOffset jitter)
+{
+    const std::string index = std::to_string(g_pass.frameDumpIndex);
+    SaveTexture(context, g_pass.sceneColor.Get(), "out" + index);
+    SaveTexture(context, g_pass.motion.Get(), "motion" + index);
+    SaveTexture(context, g_pass.deviceDepth.Get(), "depth" + index);
+    std::ostringstream line;
+    line << "upscale frame dump " << index << ": " << g_pass.width << "x" << g_pass.height << " jitter " << jitter.x << " " << jitter.y;
+    Log(line.str());
+    --g_pass.frameDumpsLeft;
+    ++g_pass.frameDumpIndex;
 }
 
 float FrameMilliseconds()
@@ -432,7 +574,7 @@ FsrBridge::Frame BuildFrame(PixelOffset jitter, const Options& options)
     frame.color = g_pass.sceneColor.Get();
     frame.depth = g_pass.deviceDepth.Get();
     frame.motion = g_pass.motion.Get();
-    frame.output = g_pass.sceneColor.Get();
+    frame.output = g_pass.upscaled.Get();
     frame.renderWidth = frame.outputWidth = g_pass.width;
     frame.renderHeight = frame.outputHeight = g_pass.height;
     frame.jitterX = options.flipJitter ? -jitter.x : jitter.x;
@@ -440,15 +582,36 @@ FsrBridge::Frame BuildFrame(PixelOffset jitter, const Options& options)
     frame.frameMs = FrameMilliseconds();
     frame.fovY = ReadCameraFov().value_or(1.0f);
     frame.depthInverted = options.reversedDepth;
+    frame.srgbColor = options.srgb;
+    frame.sharpness = options.sharpness;
     frame.reset = g_pass.reset;
     return frame;
+}
+
+void NoteCameraTiming(const std::optional<Matrix16>& recorded, const std::optional<Matrix16>& evaluated)
+{
+    if (recorded && evaluated)
+    {
+        ++g_pass.cameraSamples;
+        g_pass.cameraDiffs += std::memcmp(recorded->m, evaluated->m, sizeof(recorded->m)) != 0 ? 1 : 0;
+    }
+}
+
+// The camera holder can already hold the next frame's camera when the UI clear runs; the scene was drawn with
+// the one read when its first scene pass was recorded.
+std::optional<Matrix16> SceneViewProjection(const Options& options)
+{
+    const std::optional<Matrix16> evaluated = ReadCameraViewProjection();
+    const std::optional<Matrix16> recorded = CameraJitter::FrameViewProjection();
+    NoteCameraTiming(recorded, evaluated);
+    return (options.evaluateCamera || !recorded) ? evaluated : recorded;
 }
 
 void Evaluate(ID3D11DeviceContext* context)
 {
     g_pass.evaluatedThisFrame = true;
     const Options options = CurrentOptions();
-    const std::optional<Matrix16> viewProjection = ReadCameraViewProjection();
+    const std::optional<Matrix16> viewProjection = SceneViewProjection(options);
     if (!g_pass.sceneColor || !g_pass.sceneDepth || !viewProjection)
     {
         Problem("scene color, depth or camera not found yet");
@@ -469,11 +632,25 @@ void Evaluate(ID3D11DeviceContext* context)
     }
     DispatchMotion(context);
     g_pass.previousViewProjection = viewProjection;
+    const bool dumping = g_pass.frameDumpsLeft > 0;
+    if (dumping)
+    {
+        SaveTexture(context, g_pass.sceneColor.Get(), "in" + std::to_string(g_pass.frameDumpIndex));
+    }
+    context->CopyResource(g_pass.inputCopy.Get(), g_pass.sceneColor.Get());
     if (!FsrBridge::Evaluate(context, BuildFrame(jitter, options)))
     {
         g_pass.failed = true;
         Problem("FSR disabled: " + FsrBridge::Status());
         return;
+    }
+    if (options.apply)
+    {
+        DispatchMerge(context);
+    }
+    if (dumping)
+    {
+        SaveOutputs(context, jitter);
     }
     g_pass.reset = false;
     if (g_pass.evaluations++ % kDumpEveryEvaluations == 0)
@@ -496,7 +673,8 @@ bool IsUiLayerClear(ID3D11RenderTargetView* view)
 {
     ComPtr<ID3D11Texture2D> texture;
     const auto desc = TextureDesc(view, texture);
-    return desc && desc->SampleDesc.Count == kUiLayerSamples && IsOutputSize(*desc);
+    return desc && desc->SampleDesc.Count == kUiLayerSamples
+        && (IsSceneSize(*desc) || SceneSize::MatchesSwapchain(desc->Width, desc->Height));
 }
 
 void STDMETHODCALLTYPE HookClearRenderTargetView(ID3D11DeviceContext* self, ID3D11RenderTargetView* view, const FLOAT color[4])
@@ -525,21 +703,42 @@ bool InstallHooks()
         && WriteVtableSlot(vtable, D::ClearRenderTargetView, reinterpret_cast<void*>(&HookClearRenderTargetView));
 }
 
+// "sharp=0.4" turns on FSR's sharpening pass with that strength (0..1).
+float SharpnessOption(const std::set<std::string>& words)
+{
+    constexpr char kPrefix[] = "sharp=";
+    for (const std::string& word : words)
+    {
+        if (word.rfind(kPrefix, 0) == 0)
+        {
+            return std::clamp(std::strtof(word.c_str() + sizeof(kPrefix) - 1, nullptr), 0.0f, 1.0f);
+        }
+    }
+    return kDefaultSharpness;
+}
+
 std::optional<Options> ReadControlFile()
 {
-    std::ifstream file(AbsolutePathInThisDLLDirectory("ACUUpscale-fsr.txt"));
+    std::ifstream file(AbsolutePathInThisDLLDirectory(kControlFile));
     if (!file)
     {
         return std::nullopt;
     }
-    std::stringstream content;
-    content << file.rdbuf();
-    const std::string text = content.str();
+    std::set<std::string> words;
+    for (std::string word; file >> word;)
+    {
+        words.insert(word);
+    }
     Options options;
     options.enabled = true;
-    options.reversedDepth = text.find("noreverse") == std::string::npos;
-    options.flipJitter = text.find("flipjitter") != std::string::npos;
-    options.motion = text.find("nomotion") == std::string::npos;
+    options.reversedDepth = !words.count("noreverse");
+    options.flipJitter = words.count("flipjitter") > 0;
+    options.motion = !words.count("nomotion");
+    options.srgb = words.count("srgbflag") > 0;
+    options.evaluateCamera = words.count("evalcamera") > 0;
+    options.jitter = words.count("jitter") > 0;
+    options.sharpness = SharpnessOption(words);
+    options.apply = !words.count("noapply");
     return options;
 }
 
@@ -550,7 +749,22 @@ std::string Describe(const Options& options)
         return "off";
     }
     return std::string("on") + (options.reversedDepth ? " reversed-depth" : " standard-depth")
-        + (options.flipJitter ? " flipped-jitter" : "") + (options.motion ? " motion" : " no-motion");
+        + (options.flipJitter ? " flipped-jitter" : "") + (options.motion ? " motion" : " no-motion")
+        + (options.srgb ? " srgb-flag" : "") + (options.evaluateCamera ? " evaluate-time-camera" : " recorded-camera")
+        + (options.jitter ? " viewport-jitter" : "") + (options.apply ? "" : " not-applied")
+        + (options.sharpness > 0.0f ? " sharpness " + std::to_string(options.sharpness) : "");
+}
+
+void PollFrameDumpTrigger()
+{
+    const std::filesystem::path trigger = AbsolutePathInThisDLLDirectory(kFrameDumpTrigger);
+    std::error_code error;
+    if (std::filesystem::remove(trigger, error))
+    {
+        g_pass.frameDumpsLeft = kFrameDumpFrames;
+        g_pass.frameDumpIndex = 0;
+        Log("upscale: dumping the next " + std::to_string(kFrameDumpFrames) + " frames");
+    }
 }
 
 void PollControlFile()
@@ -558,13 +772,31 @@ void PollControlFile()
     const Options options = ReadControlFile().value_or(Options{});
     std::lock_guard lock(g_optionsMutex);
     const bool changed = options.enabled != g_options.enabled || options.reversedDepth != g_options.reversedDepth
-        || options.flipJitter != g_options.flipJitter || options.motion != g_options.motion;
+        || options.flipJitter != g_options.flipJitter || options.motion != g_options.motion || options.srgb != g_options.srgb
+        || options.evaluateCamera != g_options.evaluateCamera || options.jitter != g_options.jitter
+        || options.apply != g_options.apply || options.sharpness != g_options.sharpness;
     if (changed)
     {
         Log("upscale: " + Describe(options));
         g_pass.reset = true;
     }
     g_options = options;
+}
+
+// The menu writes the same control file the test tools use; turning FSR off deletes it.
+void WriteControlFile(bool enabled, float sharpness)
+{
+    const std::filesystem::path path = AbsolutePathInThisDLLDirectory(kControlFile);
+    std::error_code error;
+    if (enabled)
+    {
+        std::ofstream(path) << "on sharp=" << sharpness;
+    }
+    else
+    {
+        std::filesystem::remove(path, error);
+    }
+    g_framesUntilPoll = 0;
 }
 
 bool EnsureHooks()
@@ -586,16 +818,43 @@ void Tick()
     if (--g_framesUntilPoll <= 0)
     {
         PollControlFile();
+        PollFrameDumpTrigger();
         g_framesUntilPoll = kControlPollFrames;
     }
     const bool wanted = CurrentOptions().enabled && !g_pass.failed;
     g_enabled.store(wanted && EnsureHooks());
     g_pass.evaluatedThisFrame = false;
-    CameraJitter::SetHaltonMode(g_enabled.load());
+    CameraJitter::SetHaltonMode(g_enabled.load() && CurrentOptions().jitter);
 }
 
 bool IsEnabled()
 {
     return g_enabled.load();
+}
+
+void DrawMenu()
+{
+    const Options options = CurrentOptions();
+    bool enabled = options.enabled;
+    // The control file is only rewritten when the slider is released, so it keeps its own value while dragged.
+    static float sharpness = kDefaultSharpness;
+    static bool dragging = false;
+    if (!dragging)
+    {
+        sharpness = options.sharpness;
+    }
+    const bool toggled = ImGui::Checkbox("FSR 4 (AA nativo)", &enabled);
+    ImGui::SliderFloat("Nitidez", &sharpness, 0.0f, 1.0f, "%.2f");
+    dragging = ImGui::IsItemActive();
+    if (toggled || (enabled && ImGui::IsItemDeactivatedAfterEdit()))
+    {
+        WriteControlFile(enabled, sharpness);
+    }
+    ImGui::TextWrapped("%s", "Requiere Anti-Aliasing apagado en las opciones gráficas del juego.");
+    ImGui::TextUnformatted(FsrBridge::Status().c_str());
+    if (!g_pass.lastProblem.empty())
+    {
+        ImGui::TextWrapped("Último aviso: %s", g_pass.lastProblem.c_str());
+    }
 }
 }

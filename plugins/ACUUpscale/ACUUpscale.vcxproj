@@ -111,6 +111,7 @@
     <ClCompile Include="src\FrameStats.cpp" />
     <ClCompile Include="src\FsrBridge.cpp" />
     <ClCompile Include="src\UpscalePass.cpp" />
+    <ClCompile Include="src\SceneSize.cpp" />
     <ClCompile Include="src\D3D11VtableIndices.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
@@ -125,6 +126,7 @@
     <ClInclude Include="src\FrameStats.h" />
     <ClInclude Include="src\FsrBridge.h" />
     <ClInclude Include="src\UpscalePass.h" />
+    <ClInclude Include="src\SceneSize.h" />
     <ClInclude Include="src\D3D11VtableIndices.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

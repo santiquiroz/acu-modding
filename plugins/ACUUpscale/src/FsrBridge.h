@@ -24,6 +24,8 @@ struct Frame
     float farZ = 5000.0f;
     float fovY = 1.0f;
     bool depthInverted = false;
+    bool srgbColor = true;
+    float sharpness = 0.0f;  // 0 = no sharpening pass  // the color is tonemapped and sRGB-encoded (the game's RGBA8 scene target)
     bool reset = false;
 };
 

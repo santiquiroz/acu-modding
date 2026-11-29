@@ -4,4 +4,5 @@ namespace UpscalePass
 {
 void Tick();
 bool IsEnabled();
+void DrawMenu();
 }

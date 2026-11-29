@@ -163,13 +163,21 @@ bool CreateSharedFence()
     return true;
 }
 
+// The ACUFixes loader offers every DLL in plugins\ as a plugin to load, so FidelityFX lives in a subfolder.
+constexpr char kFidelityFxFolder[] = "ACUUpscale-fidelityfx";
+
+std::wstring FidelityFxPath(const char* name)
+{
+    return (AbsolutePathInThisDLLDirectory(kFidelityFxFolder) / name).wstring();
+}
+
 // The loader looks providers up by bare name; a module already loaded under that name wins the search,
 // so loading them from our folder first avoids touching the process-wide DLL search path.
 void PreloadProviderDlls()
 {
     for (const char* name : {"amd_fidelityfx_upscaler_dx12.dll", "amd_fidelityfx_dx12.dll"})
     {
-        const std::wstring path = AbsolutePathInThisDLLDirectory(name).wstring();
+        const std::wstring path = FidelityFxPath(name);
         if (LoadLibraryExW(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH))
         {
             Log(std::string("FSR preloaded ") + name);
@@ -180,11 +188,11 @@ void PreloadProviderDlls()
 bool LoadProviders()
 {
     PreloadProviderDlls();
-    const std::wstring path = AbsolutePathInThisDLLDirectory("amd_fidelityfx_loader_dx12.dll").wstring();
+    const std::wstring path = FidelityFxPath("amd_fidelityfx_loader_dx12.dll");
     g.loader = LoadLibraryExW(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
     if (!g.loader)
     {
-        return Fail("amd_fidelityfx_loader_dx12.dll not found next to ACUUpscale.dll");
+        return Fail("amd_fidelityfx_loader_dx12.dll not found in plugins/ACUUpscale-fidelityfx");
     }
     ffxLoadFunctions(&g.fn, g.loader);
     if (!g.fn.CreateContext || !g.fn.Dispatch || !g.fn.Query || !g.fn.DestroyContext)
@@ -375,6 +383,9 @@ ffxDispatchDescUpscale DispatchDesc(const FsrBridge::Frame& frame)
     dispatch.cameraFar = frame.farZ;
     dispatch.cameraFovAngleVertical = frame.fovY;
     dispatch.viewSpaceToMetersFactor = kMetersPerUnit;
+    dispatch.enableSharpening = frame.sharpness > 0.0f;
+    dispatch.sharpness = frame.sharpness;
+    dispatch.flags = frame.srgbColor ? FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB : 0;
     return dispatch;
 }
 

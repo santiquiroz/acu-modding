@@ -3,6 +3,7 @@
 #include "CameraJitter.h"
 #include "FrameProbe.h"
 #include "FrameStats.h"
+#include "SceneSize.h"
 #include "UpscalePass.h"
 
 #include "Common_Plugins/Common_PluginSide.h"
@@ -28,10 +29,16 @@ public:
 
     void EveryFrameEvenWhenMenuIsClosed() override
     {
+        SceneSize::EndFrame();
         FrameStats::Tick();
         FrameProbe::Tick();
         UpscalePass::Tick();
         CameraJitter::Tick();
+    }
+
+    void EveryFrameWhenMenuIsOpen() override
+    {
+        UpscalePass::DrawMenu();
     }
 } g_plugin;
 }

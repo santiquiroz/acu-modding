@@ -5,6 +5,7 @@
 #include "FrameProbe.h"
 #include "UpscaleMath.h"
 #include "PluginRuntime.h"
+#include "SceneSize.h"
 
 #include <wrl/client.h>
 
@@ -14,6 +15,8 @@
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <set>
+#include <vector>
 #include <sstream>
 
 #include "Common_Plugins/Common_PluginSide.h"
@@ -25,6 +28,8 @@ namespace
 namespace D = D3D11VtableIndices;
 
 constexpr int kSpecPollFrames = 30;
+constexpr size_t kLagHistory = 4;
+constexpr size_t kMaxTaggedLists = 512;
 
 struct Jitter
 {
@@ -36,16 +41,34 @@ struct Jitter
 
 // Jitter moves the rasterizer by shifting the viewport origin of the scene passes, so it works for every
 // draw path (including the G-buffer's Draw*Indirect) without knowing how the engine packs its matrices.
+// What a scene command list was drawn with: the jitter, and the camera read when its first scene pass was recorded.
+struct SceneTag
+{
+    PixelOffset jitter;
+    std::optional<Matrix16> viewProjection;
+};
+
 struct SharedJitter
 {
     std::mutex mutex;
     Jitter jitter;
     std::map<ID3D11DeviceContext*, PixelOffset> applied;
-    std::array<int, 6> reasons{};
+    std::array<int, 7> reasons{};
+    std::set<std::string> signatures;
+    std::set<std::string> loggedSignatures;
     int jitteredPasses = 0;
+    // A deferred context records with the jitter published when it recorded, which can be an earlier frame's;
+    // tagging each command list keeps FSR on the jitter the image was actually drawn with.
+    std::map<ID3D11DeviceContext*, SceneTag> recorded;
+    std::map<ID3D11CommandList*, SceneTag> lists;
+    std::optional<SceneTag> executed;
+    bool mixed = false;
+    std::array<PixelOffset, kLagHistory> published{};
+    std::array<int, kLagHistory + 1> lags{};
+    int mixedFrames = 0;
 };
 
-enum Reason { kImmediate, kViewportSize, kNoDepth, kDepthSize, kDepthMultisampled, kScene };
+enum Reason { kImmediate, kViewportSize, kNoDepth, kDepthSize, kDepthMultisampled, kSingleTarget, kScene };
 
 ID3D11DeviceContext* g_immediate = nullptr;
 
@@ -54,11 +77,14 @@ std::atomic<bool> g_active{false};
 void* g_originalRSSetViewports = nullptr;
 void* g_originalOMSetRenderTargets = nullptr;
 void* g_originalOMSetRenderTargetsAndUAVs = nullptr;
+void* g_originalFinishCommandList = nullptr;
+void* g_originalExecuteCommandList = nullptr;
 bool g_installed = false;
 int g_framesUntilPoll = 0;
 std::optional<PixelOffset> g_spec;
 std::optional<PixelOffset> g_fileSpec;
 std::atomic<bool> g_halton{false};
+std::atomic<bool> g_multipleTargetsOnly{false};
 uint32_t g_haltonFrame = 0;
 
 void CallRSSetViewports(ID3D11DeviceContext* self, UINT count, const D3D11_VIEWPORT* viewports)
@@ -112,6 +138,62 @@ Reason ClassifyPass(ID3D11DeviceContext* self, const D3D11_VIEWPORT& viewport, c
     return ClassifyDepth(self, jitter);
 }
 
+std::vector<DXGI_FORMAT> RenderTargetFormats(ID3D11DeviceContext* self)
+{
+    ID3D11RenderTargetView* views[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
+    self->OMGetRenderTargets(D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, views, nullptr);
+    std::vector<DXGI_FORMAT> formats;
+    for (ID3D11RenderTargetView* view : views)
+    {
+        if (!view)
+        {
+            continue;
+        }
+        D3D11_RENDER_TARGET_VIEW_DESC desc{};
+        view->GetDesc(&desc);
+        formats.push_back(desc.Format);
+        view->Release();
+    }
+    return formats;
+}
+
+std::string Signature(const std::vector<DXGI_FORMAT>& formats)
+{
+    std::string text = std::to_string(formats.size()) + " RT:";
+    for (DXGI_FORMAT format : formats)
+    {
+        text += " " + std::to_string(format);
+    }
+    return text;
+}
+
+// The G-buffer pass writes several targets at once; the experimental "mrt" spec jitters only those passes.
+Reason FilterSceneTargets(ID3D11DeviceContext* self, Reason reason)
+{
+    if (reason != kScene)
+    {
+        return reason;
+    }
+    const std::vector<DXGI_FORMAT> formats = RenderTargetFormats(self);
+    if (g_multipleTargetsOnly.load() && formats.size() < 2)
+    {
+        return kSingleTarget;
+    }
+    g_shared.signatures.insert(Signature(formats));
+    return kScene;
+}
+
+void RecordScenePass(ID3D11DeviceContext* self, const PixelOffset& jitter)
+{
+    const auto found = g_shared.recorded.find(self);
+    if (found == g_shared.recorded.end())
+    {
+        g_shared.recorded[self] = SceneTag{jitter, ReadCameraViewProjection()};
+        return;
+    }
+    found->second.jitter = jitter;
+}
+
 // Called after every game call that can change the viewport or the bound depth: re-derives the game's own
 // viewport by removing what we added, then re-applies the offset this pass should have.
 void ReconcileViewport(ID3D11DeviceContext* self)
@@ -126,7 +208,7 @@ void ReconcileViewport(ID3D11DeviceContext* self)
         applied = {};
         return;
     }
-    const Reason reason = g_active.load() ? ClassifyPass(self, viewports[0], g_shared.jitter) : kImmediate;
+    const Reason reason = g_active.load() ? FilterSceneTargets(self, ClassifyPass(self, viewports[0], g_shared.jitter)) : kImmediate;
     g_shared.reasons[reason] += g_active.load() ? 1 : 0;
     const PixelOffset wanted = reason == kScene ? PixelOffset{g_shared.jitter.x, g_shared.jitter.y} : PixelOffset{};
     if (wanted.x == applied.x && wanted.y == applied.y)
@@ -139,6 +221,10 @@ void ReconcileViewport(ID3D11DeviceContext* self)
         viewports[i].TopLeftY += wanted.y - applied.y;
     }
     g_shared.jitteredPasses += (wanted.x != 0.0f || wanted.y != 0.0f) ? 1 : 0;
+    if (reason == kScene)
+    {
+        RecordScenePass(self, wanted);
+    }
     applied = wanted;
     CallRSSetViewports(self, count, viewports);
 }
@@ -157,6 +243,10 @@ void STDMETHODCALLTYPE HookOMSetRenderTargets(ID3D11DeviceContext* self, UINT co
 {
     using Fn = decltype(&HookOMSetRenderTargets);
     reinterpret_cast<Fn>(g_originalOMSetRenderTargets)(self, count, views, depth);
+    if (self == g_immediate)
+    {
+        SceneSize::Observe(count, views, depth);
+    }
     ReconcileViewport(self);
 }
 
@@ -166,6 +256,92 @@ void STDMETHODCALLTYPE HookOMSetRenderTargetsAndUAVs(ID3D11DeviceContext* self, 
     using Fn = decltype(&HookOMSetRenderTargetsAndUAVs);
     reinterpret_cast<Fn>(g_originalOMSetRenderTargetsAndUAVs)(self, count, views, depth, uavStart, uavCount, uavs, initialCounts);
     ReconcileViewport(self);
+}
+
+bool SameOffset(const PixelOffset& a, const PixelOffset& b)
+{
+    return a.x == b.x && a.y == b.y;
+}
+
+HRESULT STDMETHODCALLTYPE HookFinishCommandList(ID3D11DeviceContext* self, BOOL restore, ID3D11CommandList** list)
+{
+    using Fn = decltype(&HookFinishCommandList);
+    const HRESULT result = reinterpret_cast<Fn>(g_originalFinishCommandList)(self, restore, list);
+    std::lock_guard lock(g_shared.mutex);
+    const auto found = g_shared.recorded.find(self);
+    if (found == g_shared.recorded.end())
+    {
+        return result;
+    }
+    if (SUCCEEDED(result) && list && *list && g_shared.lists.size() < kMaxTaggedLists)
+    {
+        g_shared.lists[*list] = found->second;
+    }
+    g_shared.recorded.erase(found);
+    if (!restore)
+    {
+        g_shared.applied[self] = {};
+    }
+    return result;
+}
+
+void NoteExecuted(const SceneTag& tag)
+{
+    if (g_shared.executed && !SameOffset(g_shared.executed->jitter, tag.jitter))
+    {
+        g_shared.mixed = true;
+    }
+    if (!g_shared.executed)
+    {
+        g_shared.executed = tag;
+        return;
+    }
+    g_shared.executed->jitter = tag.jitter;
+}
+
+void STDMETHODCALLTYPE HookExecuteCommandList(ID3D11DeviceContext* self, ID3D11CommandList* list, BOOL restore)
+{
+    {
+        std::lock_guard lock(g_shared.mutex);
+        const auto found = g_shared.lists.find(list);
+        if (found != g_shared.lists.end())
+        {
+            NoteExecuted(found->second);
+            g_shared.lists.erase(found);
+        }
+    }
+    using Fn = decltype(&HookExecuteCommandList);
+    reinterpret_cast<Fn>(g_originalExecuteCommandList)(self, list, restore);
+}
+
+size_t LagOf(const PixelOffset& executed)
+{
+    for (size_t lag = 0; lag < kLagHistory; ++lag)
+    {
+        if (SameOffset(g_shared.published[lag], executed))
+        {
+            return lag;
+        }
+    }
+    return kLagHistory;
+}
+
+// Called once per frame, before the next jitter is published: records how many frames behind the executed
+// scene jitter was, then forgets it.
+void CloseFrame()
+{
+    std::lock_guard lock(g_shared.mutex);
+    if (g_shared.executed)
+    {
+        ++g_shared.lags[LagOf(g_shared.executed->jitter)];
+    }
+    g_shared.mixedFrames += g_shared.mixed ? 1 : 0;
+    g_shared.executed.reset();
+    g_shared.mixed = false;
+    if (g_shared.lists.size() >= kMaxTaggedLists)
+    {
+        g_shared.lists.clear();
+    }
 }
 
 bool InstallHooks()
@@ -181,7 +357,11 @@ bool InstallHooks()
     g_originalRSSetViewports = vtable[D::RSSetViewports];
     g_originalOMSetRenderTargets = vtable[D::OMSetRenderTargets];
     g_originalOMSetRenderTargetsAndUAVs = vtable[D::OMSetRenderTargetsAndUnorderedAccessViews];
+    g_originalFinishCommandList = vtable[D::FinishCommandList];
+    g_originalExecuteCommandList = vtable[D::ExecuteCommandList];
     return WriteVtableSlot(vtable, D::RSSetViewports, reinterpret_cast<void*>(&HookRSSetViewports))
+        && WriteVtableSlot(vtable, D::FinishCommandList, reinterpret_cast<void*>(&HookFinishCommandList))
+        && WriteVtableSlot(vtable, D::ExecuteCommandList, reinterpret_cast<void*>(&HookExecuteCommandList))
         && WriteVtableSlot(vtable, D::OMSetRenderTargets, reinterpret_cast<void*>(&HookOMSetRenderTargets))
         && WriteVtableSlot(vtable, D::OMSetRenderTargetsAndUnorderedAccessViews, reinterpret_cast<void*>(&HookOMSetRenderTargetsAndUAVs));
 }
@@ -193,9 +373,16 @@ std::optional<PixelOffset> ReadSpecFile()
     {
         return std::nullopt;
     }
-    std::stringstream text;
-    text << file.rdbuf();
-    return ParseJitterSpec(text.str());
+    std::stringstream content;
+    content << file.rdbuf();
+    std::string text = content.str();
+    const size_t multipleTargets = text.find("mrt");
+    g_multipleTargetsOnly.store(multipleTargets != std::string::npos);
+    if (multipleTargets != std::string::npos)
+    {
+        text.erase(multipleTargets, 3);
+    }
+    return ParseJitterSpec(text);
 }
 
 std::string Describe(const std::optional<PixelOffset>& spec)
@@ -208,12 +395,28 @@ void LogJitteredPasses()
     std::lock_guard lock(g_shared.mutex);
     const auto& r = g_shared.reasons;
     std::string line = "jittered scene passes in the last " + std::to_string(kSpecPollFrames) + " frames: "
-        + std::to_string(g_shared.jitteredPasses) + "; immediate/viewportSize/noDepth/depthSize/depthMsaa/scene: "
+        + std::to_string(g_shared.jitteredPasses) + "; immediate/viewportSize/noDepth/depthSize/depthMsaa/singleTarget/scene: "
         + std::to_string(r[0]) + "/" + std::to_string(r[1]) + "/" + std::to_string(r[2]) + "/" + std::to_string(r[3]) + "/"
-        + std::to_string(r[4]) + "/" + std::to_string(r[5]);
+        + std::to_string(r[4]) + "/" + std::to_string(r[5]) + "/" + std::to_string(r[6]);
+    const auto& l = g_shared.lags;
+    line += "; executed jitter lag 0/1/2/3/none: " + std::to_string(l[0]) + "/" + std::to_string(l[1]) + "/" + std::to_string(l[2])
+        + "/" + std::to_string(l[3]) + "/" + std::to_string(l[4]) + "; mixed frames: " + std::to_string(g_shared.mixedFrames);
     Log(line);
+    if (g_shared.signatures != g_shared.loggedSignatures)
+    {
+        std::string kinds = "jittered scene pass targets:";
+        for (const std::string& signature : g_shared.signatures)
+        {
+            kinds += " [" + signature + "]";
+        }
+        Log(kinds);
+        g_shared.loggedSignatures = g_shared.signatures;
+    }
+    g_shared.signatures.clear();
     g_shared.jitteredPasses = 0;
     g_shared.reasons = {};
+    g_shared.lags = {};
+    g_shared.mixedFrames = 0;
 }
 
 void PollSpec()
@@ -252,13 +455,12 @@ bool EnsureHooks()
 
 std::optional<Jitter> CurrentJitter()
 {
-    IDXGISwapChain* swapchain = GameSwapchain();
-    DXGI_SWAP_CHAIN_DESC desc{};
-    if (!g_spec || !swapchain || FAILED(swapchain->GetDesc(&desc)))
+    const auto size = SceneSize::Current();
+    if (!g_spec || !size)
     {
         return std::nullopt;
     }
-    return Jitter{g_spec->x, g_spec->y, desc.BufferDesc.Width, desc.BufferDesc.Height};
+    return Jitter{g_spec->x, g_spec->y, size->width, size->height};
 }
 
 void PublishFrame()
@@ -271,6 +473,8 @@ void PublishFrame()
     }
     std::lock_guard lock(g_shared.mutex);
     g_shared.jitter = *jitter;
+    std::rotate(g_shared.published.rbegin(), g_shared.published.rbegin() + 1, g_shared.published.rend());
+    g_shared.published[0] = {jitter->x, jitter->y};
     g_active.store(true);
 }
 }
@@ -284,6 +488,7 @@ void Tick()
         PollSpec();
         g_framesUntilPoll = kSpecPollFrames;
     }
+    CloseFrame();
     g_spec = NextSpec();
     PublishFrame();
 }
@@ -303,6 +508,12 @@ std::optional<PixelOffset> FrameOffset()
         return std::nullopt;
     }
     std::lock_guard lock(g_shared.mutex);
-    return PixelOffset{g_shared.jitter.x, g_shared.jitter.y};
+    return g_shared.executed ? g_shared.executed->jitter : PixelOffset{g_shared.jitter.x, g_shared.jitter.y};
+}
+
+std::optional<Matrix16> FrameViewProjection()
+{
+    std::lock_guard lock(g_shared.mutex);
+    return g_shared.executed ? g_shared.executed->viewProjection : std::nullopt;
 }
 }

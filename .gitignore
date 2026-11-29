@@ -6,3 +6,5 @@ src/ACUFixes/
 *.log
 build/
 src/ACUFixes-v0.9.3/
+__pycache__/
+target/

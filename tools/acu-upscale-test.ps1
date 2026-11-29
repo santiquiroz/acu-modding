@@ -4,6 +4,7 @@ param(
     [string]$Fsr = "",
     [switch]$Deploy,
     [switch]$NoRestart,
+    [switch]$DumpFrame,
     [int]$SettleSeconds = 20,
     [string]$OutDir = "C:\personal\acu-modding\screenshots\upscale-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
 )
@@ -62,6 +63,25 @@ function Get-Diff([string]$A, [string]$B) {
     & $py -I -c "import sys,numpy as n;from PIL import Image as I;a=n.asarray(I.open(sys.argv[1]).convert('L'),float);b=n.asarray(I.open(sys.argv[2]).convert('L'),float);print('mean abs diff %.2f' % n.abs(a-b).mean())" $A $B
 }
 
+# Pans the camera with the mouse while the plugin dumps two consecutive frames, then compares FSR's input and
+# output and checks the motion vectors (tools/fsr-frame-dump.py).
+function Save-FrameDump([string]$Name) {
+    $dumpDir = Join-Path $OutDir $Name
+    New-Item -ItemType Directory -Force -Path $dumpDir | Out-Null
+    Remove-Item (Join-Path $plugins 'ACUUpscale-frame-*.raw') -ErrorAction SilentlyContinue
+    $pan = Start-Process pwsh -ArgumentList '-NoProfile', '-File', "$tools\acu-keys.ps1", '-Keys', 'PAN900*3000' -PassThru -WindowStyle Hidden
+    Start-Sleep -Milliseconds 800
+    Set-Content -Path (Join-Path $plugins 'ACUUpscale-dumpframe.txt') -Value '' -NoNewline
+    $deadline = (Get-Date).AddSeconds(15)
+    while ((Get-ChildItem (Join-Path $plugins 'ACUUpscale-frame-depth1.raw') -ErrorAction SilentlyContinue).Length -lt 1 -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 300 }
+    [void]$pan.WaitForExit(10000)
+    Start-Sleep -Milliseconds 500
+    Move-Item (Join-Path $plugins 'ACUUpscale-frame-*.raw') $dumpDir -Force
+    $line = Select-String -Path (Join-Path $plugins 'ACUUpscale.log') -Pattern 'upscale frame dump 0: (\d+)x(\d+)' | Select-Object -Last 1
+    if (-not $line) { 'frame dump: no log line'; return }
+    & $py -I "$tools\fsr-frame-dump.py" $dumpDir $line.Matches[0].Groups[1].Value $line.Matches[0].Groups[2].Value --png
+}
+
 function Read-Fps {
     $file = Join-Path $plugins 'ACUUpscale-fps.txt'
     $before = Get-Date
@@ -111,6 +131,7 @@ foreach ($spec in $FsrSpecs) {
     Start-Sleep -Milliseconds 700
     $fsrShot2 = Save-Snap "fsr$m-b"
     "fsr '$spec': fps: $(Read-Fps) | scene $(Get-Shift $base $fsrShot $sceneBox) | vs base $(Get-Diff $base $fsrShot) | stability $(Get-Diff $fsrShot $fsrShot2)"
+    if ($DumpFrame) { Save-FrameDump "dump$m" }
 }
 if ($FsrSpecs.Count -gt 0) {
     Remove-Item $fsrFile

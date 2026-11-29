@@ -73,6 +73,7 @@ Verificado en partida (Realista): los 16 campos del equipo cambian al valor espe
   - `WindowMode`: 0 = ventana, 1 = sin bordes, 2 = pantalla completa. **No usar 1**: con tres monitores el juego dibuja todo como si la pantalla fuera de 48:9 (tercio central aplastado) aunque el swapchain sea 2560x1440. Usar 0 (ventana): ACUHardcore le quita el borde y la ajusta al monitor (`src/BorderlessWindow.cpp`), o 2. El menú del juego guarda el modo en ambos archivos al salir.
   - `MonitorDesc` decide de qué monitor salen las resoluciones del menú (con `DISPLAY1` ofrecía 3840x2160 a 23 Hz), pero el juego siempre abre en el monitor principal. Al salir reescribe `RefreshRate=60`.
   - En ventana siguen dibujando Wallpaper Engine y DesktopMate (en pantalla completa se pausan) y Ollama compite por la GPU: con todo eso abierto el menú daba 7-11 fps; sin Ollama, 45.
+  - VSync en ventana con el Sceptre a 75 Hz deja el juego en ~34-38 fps (FIFO: cuadro que no llega a 13.3 ms espera al siguiente refresco). Con `VSync=0` en `ACU.ini` y `VSYNC` false en `GFXSettings.ACU.xml`: 44 fps en el tejado (GPU de ACU al 69 %, el resto lo limita la CPU). `dxgi.tearFree = True` en `dxvk.conf` pide modo mailbox, pero el driver de AMD solo da `IMMEDIATE`: puede haber cortes de imagen (tearing). Respaldos `backups\*.pre-vsync`.
 - Overlay de Ubisoft Connect: `%LOCALAPPDATA%\Ubisoft Game Launcher\settings.yaml` → `overlay: enabled: false` y `forceunhookgame: true` (originales en `backups\ubisoft-settings.yaml.orig` y `.pre-unhook`). UC solo relee el archivo al reiniciarse, lo reactiva al actualizarse y aun apagado sigue inyectando `overlay64.dll`: apagarlo también desde su interfaz (Configuración → General). No matar `upc.exe` a la fuerza: invalida la sesión y pide la contraseña.
 - `HKCU\Software\Microsoft\DirectX\UserGpuPreferences`: ACU.exe fijado a la RX 7800 XT.
 
@@ -93,6 +94,8 @@ Depurar con cdb en vivo no sirve: el DRM corta la sesión con una excepción de 
 `pwsh -File tools\dxvk-toggle.ps1 -Mode On|Off|Status` con el juego cerrado. `On` copia DXVK desde `staging\dxvk`, encadena ReShade → DXVK (`[PROXY]` en `ReShade.ini`) y aplica las claves de LOD del mod 285 de Nexus en `ACU.ini` (respaldo en `backups\ACU.ini.pre-dxvk`). `Off` deshace todo. Se niega a tocar archivos que no coincidan con `staging`.
 
 Resultado: funciona con ReShade encima (imagen correcta en capturas F13, más de 7 min en partida sin fallos) y mejora el LOD lejano, a cambio de ~10 % de FPS (~55 contra ~60 en DX11). **Activo** desde 2026-11-28 por elección del usuario (prefiere menos pop-in de edificios y gente a distancia). Para volver a DX11, más parejo con VSync a 60/75 Hz: `-Mode Off`.
+
+`dxvk.conf` (vive en `staging\dxvk\`, fuera de git; `dxvk-toggle` lo copia): `dxgi.maxDeviceMemory = 8192`, `dxgi.maxSharedMemory = 16384`, `dxgi.tearFree = True`.
 
 ## Desinstalar
 

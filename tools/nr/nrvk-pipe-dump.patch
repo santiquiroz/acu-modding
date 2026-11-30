@@ -1,0 +1,40 @@
+diff --git a/linux/src/core/nrvk.hpp b/linux/src/core/nrvk.hpp
+index 5044515..42c713c 100644
+--- a/linux/src/core/nrvk.hpp
++++ b/linux/src/core/nrvk.hpp
+@@ -295,6 +295,18 @@ struct Context {
+         }
+         di.enabledExtensionCount = uint32_t(exts_i4.size()); di.ppEnabledExtensionNames = exts_i4.data();
+ #endif
++        // acu-modding: NRVK_EXEC_STATS=1 enables pipeline executable statistics for tools/nr/pipe_probe
++        VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR pep{
++            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR};
++        std::vector<const char*> exts_stats(di.ppEnabledExtensionNames, di.ppEnabledExtensionNames + di.enabledExtensionCount);
++        if (std::getenv("NRVK_EXEC_STATS")) {
++            pep.pipelineExecutableInfo = VK_TRUE;
++            VkBaseOutStructure* tail = reinterpret_cast<VkBaseOutStructure*>(&coop);
++            while (tail->pNext) tail = tail->pNext;
++            tail->pNext = reinterpret_cast<VkBaseOutStructure*>(&pep);
++            exts_stats.push_back(VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME);
++            di.enabledExtensionCount = uint32_t(exts_stats.size()); di.ppEnabledExtensionNames = exts_stats.data();
++        }
+         NRVK_CHECK(vkCreateDevice(physical, &di, nullptr, &device));
+         vkGetDeviceQueue(device, family, 0, &queue);
+         vkGetPhysicalDeviceMemoryProperties(physical, &mem);
+@@ -1108,6 +1120,16 @@ struct Kernel {
+             VK_PIPELINE_ROBUSTNESS_BUFFER_BEHAVIOR_DISABLED_EXT;
+         robustness.images = VK_PIPELINE_ROBUSTNESS_IMAGE_BEHAVIOR_DISABLED_EXT;
+         if (ctx.pipeline_robustness) cpi.pNext = &robustness;
++        if (const char* dump = std::getenv("NRVK_PIPE_DUMP")) {   // acu-modding: LLPC crash survey (tools/nr)
++            if (FILE* f = std::fopen(dump, "a")) {
++                std::fprintf(f, "%s|%u|%d", spirv_path.c_str(), push_bytes, int(ctx.pipeline_robustness));
++                for (const auto& b : lb) std::fprintf(f, "|%u:%d:%u", b.binding, int(b.descriptorType), b.descriptorCount);
++                std::fprintf(f, "\n");
++                std::fclose(f);
++            }
++            const char* keep = std::getenv("NRVK_PIPE_KEEP");   // substring of pipelines used while building
++            if (std::getenv("NRVK_PIPE_SKIP") && !(keep && spirv_path.find(keep) != std::string::npos)) return;
++        }
+ #if NR_INT4
+         // `<spv>.iu4` marks an int4 pipeline (int8 cooperative matrices whose bytes
+         // hold int4 pairs). Its binary is captured, every v_wmma_i32_16x16x16_iu8 (dword hi16 0xcc44)

@@ -1,0 +1,2 @@
+# los parches se aplican sobre clones con LF: sin conversión
+*.patch -text

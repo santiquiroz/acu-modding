@@ -635,6 +635,7 @@ std::optional<Matrix16> SceneViewProjection(const Options& options)
 void Evaluate(ID3D11DeviceContext* context)
 {
     g_pass.evaluatedThisFrame = true;
+    CameraJitter::NoteSceneEvaluated();
     const Options options = CurrentOptions();
     const std::optional<Matrix16> viewProjection = SceneViewProjection(options);
     if (!g_pass.sceneColor || !g_pass.sceneDepth || !viewProjection)

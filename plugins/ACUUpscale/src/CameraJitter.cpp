@@ -68,6 +68,9 @@ struct SharedJitter
     std::array<PixelOffset, kLagHistory> published{};
     std::array<int, kLagHistory + 1> lags{};
     int mixedFrames = 0;
+    bool sceneEvaluated = false;
+    int lateUploads = 0;
+    int lateLists = 0;
 };
 
 enum Reason { kImmediate, kViewportSize, kNoDepth, kDepthSize, kDepthMultisampled, kSingleTarget, kScene };
@@ -316,6 +319,10 @@ void STDMETHODCALLTYPE HookExecuteCommandList(ID3D11DeviceContext* self, ID3D11C
         const auto found = g_shared.lists.find(list);
         if (found != g_shared.lists.end())
         {
+            if (g_shared.sceneEvaluated)
+            {
+                ++g_shared.lateLists;
+            }
             NoteExecuted(found->second);
             g_shared.lists.erase(found);
         }
@@ -348,6 +355,7 @@ void CloseFrame()
     g_shared.mixedFrames += g_shared.mixed ? 1 : 0;
     g_shared.executed.reset();
     g_shared.mixed = false;
+    g_shared.sceneEvaluated = false;
     if (g_shared.lists.size() >= kMaxTaggedLists)
     {
         g_shared.lists.clear();
@@ -422,6 +430,8 @@ void LogJitteredPasses()
     {
         line += "; cb jitter: " + CameraBufferJitter::TakeStats();
     }
+    line += "; after the upscale: " + std::to_string(g_shared.lateUploads) + " immediate camera uploads left unjittered, "
+        + std::to_string(g_shared.lateLists) + " jittered command lists executed";
     Log(line);
     if (g_shared.signatures != g_shared.loggedSignatures)
     {
@@ -438,6 +448,8 @@ void LogJitteredPasses()
     g_shared.reasons = {};
     g_shared.lags = {};
     g_shared.mixedFrames = 0;
+    g_shared.lateUploads = 0;
+    g_shared.lateLists = 0;
 }
 
 void PollSpec()
@@ -479,6 +491,11 @@ std::optional<ClipOffset> OffsetForCameraUpload(ID3D11DeviceContext* context)
     std::lock_guard lock(g_shared.mutex);
     if (!g_active.load() || !UseConstantBuffer())
     {
+        return std::nullopt;
+    }
+    if (context == g_immediate && g_shared.sceneEvaluated)
+    {
+        ++g_shared.lateUploads;
         return std::nullopt;
     }
     const PixelOffset jitter{g_shared.jitter.x, g_shared.jitter.y};
@@ -565,6 +582,12 @@ void SetConstantBufferMethod(bool enabled)
     {
         Log(enabled ? "jitter: constant buffer method" : "jitter: constant buffer method off");
     }
+}
+
+void NoteSceneEvaluated()
+{
+    std::lock_guard lock(g_shared.mutex);
+    g_shared.sceneEvaluated = true;
 }
 
 std::optional<PixelOffset> FrameOffset()

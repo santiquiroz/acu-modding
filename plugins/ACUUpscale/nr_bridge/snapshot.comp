@@ -1,0 +1,28 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(binding = 0) uniform sampler2D colourSrc;
+layout(binding = 1) uniform sampler2D depthSrc;
+layout(binding = 2) uniform sampler2D history;
+layout(rgba32f, binding = 3) uniform image2D outImg;
+layout(rgba32f, binding = 4) uniform image2D inImg;
+layout(r32f, binding = 5) uniform image2D snapDepth;
+layout(rg16f, binding = 6) uniform image2D snapMotion;
+layout(push_constant) uniform Push {
+    uvec2 netSize;
+    vec2 invNetSize;
+    uvec2 renderSize;
+    uint hasHistory;
+} pc;
+void main() {
+    uvec2 p = gl_GlobalInvocationID.xy;
+    if (p.x >= pc.netSize.x || p.y >= pc.netSize.y)
+        return;
+    vec2 uv = (vec2(p) + 0.5) * pc.invNetSize;
+    vec4 c = texture(colourSrc, uv);
+    imageStore(outImg, ivec2(p), c);
+    imageStore(inImg, ivec2(p), c);
+    float depth = texelFetch(depthSrc, ivec2(uv * vec2(pc.renderSize)), 0).r;
+    imageStore(snapDepth, ivec2(p), vec4(depth, 0.0, 0.0, 1.0));
+    vec2 motion = pc.hasHistory != 0 ? texture(history, uv).rg : vec2(0.0);
+    imageStore(snapMotion, ivec2(p), vec4(motion, 0.0, 1.0));
+}

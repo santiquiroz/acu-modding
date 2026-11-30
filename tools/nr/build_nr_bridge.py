@@ -21,7 +21,7 @@ EXPORTS = ["acu_nr_create", "acu_nr_state", "acu_nr_status", "acu_nr_run", "acu_
 
 
 def needs_host_patch(nrvk_text: str) -> bool:
-    return "bool want_luid" not in nrvk_text
+    return "bool async_compute" not in nrvk_text
 
 
 def ensure_host_patch():
@@ -56,7 +56,7 @@ def ensure_host_patch():
         if r.returncode:
             print(f"git apply exited {r.returncode}", file=sys.stderr)
         else:
-            print("git apply ran but nrvk.hpp still lacks 'bool want_luid'", file=sys.stderr)
+            print("git apply ran but nrvk.hpp still lacks 'bool async_compute'", file=sys.stderr)
         sys.exit(1)
     print("nrvk host patch: applied")
 
@@ -98,6 +98,14 @@ def main():
     run(
         [glslang, "-V", "--target-env", "vulkan1.2", "--vn", "kApplyDeltaSpv", "-o",
          a.out / "apply_delta_spv.h", bridge / "apply_delta.comp"]
+    )
+    run(
+        [glslang, "-V", "--target-env", "vulkan1.2", "--vn", "kSnapshotSpv", "-o",
+         a.out / "snapshot_spv.h", bridge / "snapshot.comp"]
+    )
+    run(
+        [glslang, "-V", "--target-env", "vulkan1.2", "--vn", "kAccumulateSpv", "-o",
+         a.out / "accumulate_spv.h", bridge / "accumulate.comp"]
     )
     run(
         ["g++", "-std=c++20", "-O2", "-w", "-shared", "-DVK_USE_PLATFORM_WIN32_KHR"]

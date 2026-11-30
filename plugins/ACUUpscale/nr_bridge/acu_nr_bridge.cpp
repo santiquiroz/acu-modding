@@ -7,6 +7,9 @@
 #include "nrvk.hpp"
 #include "nr_runtime.hpp"
 #include "apply_delta_spv.h"
+#include "snapshot_spv.h"
+#include "accumulate_spv.h"
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -23,10 +26,14 @@ namespace {
 constexpr VkFormat kColourFormat = VK_FORMAT_R8G8B8A8_UNORM;
 constexpr VkFormat kDepthFormat = VK_FORMAT_R32_SFLOAT;
 constexpr VkFormat kMotionFormat = VK_FORMAT_R16G16_SFLOAT;
+constexpr VkFormat kNetColourFormat = VK_FORMAT_R32G32B32A32_SFLOAT;
+constexpr VkFormat kAccFormat = VK_FORMAT_R32G32_SFLOAT;
 constexpr VkImageUsageFlags kColourUsage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
     VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
 constexpr VkImageUsageFlags kAuxUsage =
     VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
+constexpr VkImageUsageFlags kNetUsage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+    VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
 
 std::string to_utf8(const std::wstring& w) {
     if (w.empty())
@@ -99,20 +106,40 @@ struct AcuNr {
     int32_t reuseEvery = 0;
     uint32_t netW = 0;
     uint32_t netH = 0;
-    bool scaled = false;
-    nrvk::Context::Image netColour{};
-    nrvk::Context::Image netRef{};
-    nrvk::Context::Image netDepth{};
-    nrvk::Context::Image netMotion{};
+    nrvk::Context::Image out[2]{};
+    nrvk::Context::Image in[2]{};
+    nrvk::Context::Image snapDepth{};
+    nrvk::Context::Image snapMotion{};
+    nrvk::Context::Image acc[2][2]{};
+    int pp[2]{0, 0};
     VkImageView colourView = VK_NULL_HANDLE;
-    VkImageView netOutView = VK_NULL_HANDLE;
-    VkImageView netInView = VK_NULL_HANDLE;
-    VkSampler applySampler = VK_NULL_HANDLE;
+    VkImageView depthView = VK_NULL_HANDLE;
+    VkImageView motionView = VK_NULL_HANDLE;
+    VkSampler linearSampler = VK_NULL_HANDLE;
     VkDescriptorSetLayout applySetLayout = VK_NULL_HANDLE;
     VkPipelineLayout applyPipelineLayout = VK_NULL_HANDLE;
     VkPipeline applyPipeline = VK_NULL_HANDLE;
-    VkDescriptorPool applyPool = VK_NULL_HANDLE;
-    VkDescriptorSet applySet = VK_NULL_HANDLE;
+    VkDescriptorSetLayout snapSetLayout = VK_NULL_HANDLE;
+    VkPipelineLayout snapPipelineLayout = VK_NULL_HANDLE;
+    VkPipeline snapPipeline = VK_NULL_HANDLE;
+    VkDescriptorSetLayout accSetLayout = VK_NULL_HANDLE;
+    VkPipelineLayout accPipelineLayout = VK_NULL_HANDLE;
+    VkPipeline accPipeline = VK_NULL_HANDLE;
+    VkDescriptorPool descPool = VK_NULL_HANDLE;
+    VkDescriptorSet applySet[2][2]{};
+    VkDescriptorSet accSet[2][2]{};
+    VkDescriptorSet snapSet[2][2]{};
+    int applied = -1;
+    uint64_t appliedJob = 0;
+    bool jobInFlight = false;
+    int jobSlot = 0;
+    uint64_t jobTarget = 0;
+    bool jobDiscard = false;
+    uint64_t jobLaunchFrame = 0;
+    uint64_t lastLaunch = 0;
+    bool needReset = true;
+    uint64_t latSum = 0;
+    uint64_t latCount = 0;
     ID3D12CommandQueue* queue = nullptr;
     ID3D12Fence* fence = nullptr;
     HANDLE fenceHandle = nullptr;
@@ -149,9 +176,15 @@ struct AcuNr {
     VkDeviceMemory depthMem = VK_NULL_HANDLE;
     VkDeviceMemory motionMem = VK_NULL_HANDLE;
     VkSemaphore timeline = VK_NULL_HANDLE;
+    VkSemaphore q0Timeline = VK_NULL_HANDLE;
+    VkSemaphore jobTimeline = VK_NULL_HANDLE;
+    uint64_t q0Value = 0;
+    uint64_t jobValue = 0;
     VkCommandPool pool = VK_NULL_HANDLE;
     VkCommandBuffer cmds[3]{};
     VkFence fences[3]{};
+    VkCommandBuffer jobCmds[2]{};
+    VkFence jobFences[2]{};
     uint64_t frames = 0;
     std::unique_ptr<nr::Runtime> runtime;
 };
@@ -428,39 +461,39 @@ nr::ColourFrame colour_frame(VkImage image, VkFormat format, VkImageUsageFlags u
 
 void warm_up(AcuNr* nr) {
     // Private images: the game writes the shared ones concurrently.
-    nrvk::Context::Image privColour = nr->ctx.image(nr->netW, nr->netH, kColourFormat, true, true, true);
-    nrvk::Context::Image privDepth = nr->ctx.image(nr->netW, nr->netH, kDepthFormat, true, true, false);
-    nrvk::Context::Image privMotion = nr->ctx.image(nr->netW, nr->netH, kMotionFormat, true, true, false);
+    nrvk::Context::Image privColour = nr->ctx.image(nr->netW, nr->netH, kNetColourFormat, true, true, true);
+    nrvk::Context::Image privDepth = nr->ctx.image(nr->netW, nr->netH, kDepthFormat, true, true, true);
+    nrvk::Context::Image privMotion = nr->ctx.image(nr->netW, nr->netH, kMotionFormat, true, true, true);
     try {
         nr::EngineFrame ef;
         ef.colour.image = privColour.handle;
-        ef.colour.format = kColourFormat;
+        ef.colour.format = kNetColourFormat;
         ef.colour.width = nr->netW;
         ef.colour.height = nr->netH;
         ef.colour.before = privColour.layout;
         ef.colour.after = privColour.layout;
-        ef.colour.usage = kColourUsage;
+        ef.colour.usage = kNetUsage;
         ef.motion.image = privMotion.handle;
         ef.motion.format = kMotionFormat;
         ef.motion.width = nr->netW;
         ef.motion.height = nr->netH;
         ef.motion.before = privMotion.layout;
         ef.motion.after = privMotion.layout;
-        ef.motion.usage = kAuxUsage;
+        ef.motion.usage = kNetUsage;
         ef.depth.image = privDepth.handle;
         ef.depth.format = kDepthFormat;
         ef.depth.width = nr->netW;
         ef.depth.height = nr->netH;
         ef.depth.before = privDepth.layout;
         ef.depth.after = privDepth.layout;
-        ef.depth.usage = kAuxUsage;
-        ef.motion_scale_x = 1.0f / float(nr->netW);
-        ef.motion_scale_y = 1.0f / float(nr->netH);
+        ef.depth.usage = kNetUsage;
+        ef.motion_scale_x = 1.0f;
+        ef.motion_scale_y = 1.0f;
         ef.reset = true;
         ef.feature = 1;
         nr::Controls c;
         c.intensity = 1.0f;
-        c.reuse_every = nr->reuseEvery;
+        c.reuse_every = 0;
         nr->ctx.one_shot([&](VkCommandBuffer cmd) { nr->runtime->record_engine(cmd, ef, c); });
     } catch (...) {
         nr->ctx.destroy(privColour);
@@ -473,15 +506,45 @@ void warm_up(AcuNr* nr) {
     nr->ctx.destroy(privMotion);
 }
 
-void check_net_format(VkPhysicalDevice physical, VkFormat format, const char* name, bool needLinear) {
+void check_net_format(VkPhysicalDevice physical, VkFormat format, const char* name) {
     VkFormatProperties props{};
     vkGetPhysicalDeviceFormatProperties(physical, format, &props);
-    VkFormatFeatureFlags need =
-        VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT |
-        (needLinear ? VkFormatFeatureFlags(VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) : 0);
+    VkFormatFeatureFlags need = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT |
+        VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
     if ((props.optimalTilingFeatures & need) != need)
-        throw std::runtime_error(
-            std::string("the GPU cannot blit ") + name + " for the network-size downscale");
+        throw std::runtime_error(std::string("the GPU cannot sample/filter/store ") + name);
+}
+
+void mem_barrier(VkCommandBuffer cmd) {
+    VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    b.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+    b.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1,
+        &b, 0, nullptr, 0, nullptr);
+}
+
+float edit_strength(uint32_t netW, uint32_t width) {
+    if (netW < width && width)
+        return 0.49f + 0.52f * float(netW) / float(width);
+    return 1.0f;
+}
+
+VkSemaphore make_timeline(VkDevice device) {
+    VkSemaphoreTypeCreateInfo type{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
+    type.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+    VkSemaphoreCreateInfo ci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    ci.pNext = &type;
+    VkSemaphore sem = VK_NULL_HANDLE;
+    if (vkCreateSemaphore(device, &ci, nullptr, &sem) != VK_SUCCESS)
+        throw std::runtime_error("could not create an internal timeline semaphore");
+    return sem;
+}
+
+std::string latency_text(uint64_t sum, uint64_t count, char* buf, size_t len) {
+    if (!count)
+        return "-";
+    std::snprintf(buf, len, "%.1f", double(sum) / double(count));
+    return buf;
 }
 
 VkImageView make_view(VkDevice device, VkImage image, VkFormat format) {
@@ -492,42 +555,41 @@ VkImageView make_view(VkDevice device, VkImage image, VkFormat format) {
     vi.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     VkImageView view = VK_NULL_HANDLE;
     if (vkCreateImageView(device, &vi, nullptr, &view) != VK_SUCCESS)
-        throw std::runtime_error("could not create an apply-pass image view");
+        throw std::runtime_error("could not create an async-pass image view");
     return view;
 }
 
 struct ApplyPush {
     uint32_t w, h;
     float invW, invH;
+    float strength;
 };
 
-void build_apply(AcuNr* nr) {
+struct SnapPush {
+    uint32_t netW, netH;
+    float invNetW, invNetH;
+    uint32_t renderW, renderH;
+    uint32_t hasHistory;
+};
+
+struct AccPush {
+    uint32_t netW, netH;
+    float invNetW, invNetH;
+    float motionScaleX, motionScaleY;
+};
+
+void build_apply_pipeline(AcuNr* nr) {
     VkDevice device = nr->ctx.device;
-    nr->colourView = make_view(device, nr->colourImage, kColourFormat);
-    nr->netOutView = make_view(device, nr->netColour.handle, kColourFormat);
-    nr->netInView = make_view(device, nr->netRef.handle, kColourFormat);
-    VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
-    si.magFilter = si.minFilter = VK_FILTER_LINEAR;
-    si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
-    si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-    si.unnormalizedCoordinates = VK_FALSE;
-    if (vkCreateSampler(device, &si, nullptr, &nr->applySampler) != VK_SUCCESS)
-        throw std::runtime_error("could not create the apply-pass sampler");
-    VkDescriptorSetLayoutBinding bindings[3]{};
-    bindings[0].binding = 0;
-    bindings[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-    bindings[0].descriptorCount = 1;
-    bindings[0].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
-    bindings[1].binding = 1;
-    bindings[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    bindings[1].descriptorCount = 1;
-    bindings[1].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
-    bindings[2].binding = 2;
-    bindings[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    bindings[2].descriptorCount = 1;
-    bindings[2].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    VkDescriptorSetLayoutBinding bindings[4]{};
+    for (int i = 0; i < 4; ++i) {
+        bindings[i].binding = uint32_t(i);
+        bindings[i].descriptorType =
+            i == 0 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+        bindings[i].descriptorCount = 1;
+        bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    }
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    li.bindingCount = 3;
+    li.bindingCount = 4;
     li.pBindings = bindings;
     if (vkCreateDescriptorSetLayout(device, &li, nullptr, &nr->applySetLayout) != VK_SUCCESS)
         throw std::runtime_error("could not create the apply-pass descriptor layout");
@@ -558,188 +620,394 @@ void build_apply(AcuNr* nr) {
     vkDestroyShaderModule(device, module, nullptr);
     if (pr != VK_SUCCESS)
         throw std::runtime_error("could not create the apply-pass pipeline");
-    VkDescriptorPoolSize sizes[2]{};
-    sizes[0].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-    sizes[0].descriptorCount = 1;
-    sizes[1].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    sizes[1].descriptorCount = 2;
-    VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    dpi.maxSets = 1;
-    dpi.poolSizeCount = 2;
-    dpi.pPoolSizes = sizes;
-    if (vkCreateDescriptorPool(device, &dpi, nullptr, &nr->applyPool) != VK_SUCCESS)
-        throw std::runtime_error("could not create the apply-pass descriptor pool");
-    VkDescriptorSetAllocateInfo ai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-    ai.descriptorPool = nr->applyPool;
-    ai.descriptorSetCount = 1;
-    ai.pSetLayouts = &nr->applySetLayout;
-    if (vkAllocateDescriptorSets(device, &ai, &nr->applySet) != VK_SUCCESS)
-        throw std::runtime_error("could not allocate the apply-pass descriptor set");
+}
+
+void build_snapshot_pipeline(AcuNr* nr) {
+    VkDevice device = nr->ctx.device;
+    VkDescriptorSetLayoutBinding bindings[7]{};
+    for (int i = 0; i < 7; ++i) {
+        bindings[i].binding = uint32_t(i);
+        bindings[i].descriptorType =
+            i < 3 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        bindings[i].descriptorCount = 1;
+        bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    }
+    VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    li.bindingCount = 7;
+    li.pBindings = bindings;
+    if (vkCreateDescriptorSetLayout(device, &li, nullptr, &nr->snapSetLayout) != VK_SUCCESS)
+        throw std::runtime_error("could not create the snapshot descriptor layout");
+    VkPushConstantRange push{};
+    push.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    push.size = sizeof(SnapPush);
+    VkPipelineLayoutCreateInfo pi{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pi.setLayoutCount = 1;
+    pi.pSetLayouts = &nr->snapSetLayout;
+    pi.pushConstantRangeCount = 1;
+    pi.pPushConstantRanges = &push;
+    if (vkCreatePipelineLayout(device, &pi, nullptr, &nr->snapPipelineLayout) != VK_SUCCESS)
+        throw std::runtime_error("could not create the snapshot pipeline layout");
+    VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    mi.codeSize = sizeof(kSnapshotSpv);
+    mi.pCode = kSnapshotSpv;
+    VkShaderModule module = VK_NULL_HANDLE;
+    if (vkCreateShaderModule(device, &mi, nullptr, &module) != VK_SUCCESS)
+        throw std::runtime_error("could not create the snapshot shader module");
+    VkPipelineShaderStageCreateInfo stage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+    stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    stage.module = module;
+    stage.pName = "main";
+    VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    ci.stage = stage;
+    ci.layout = nr->snapPipelineLayout;
+    VkResult pr = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &ci, nullptr, &nr->snapPipeline);
+    vkDestroyShaderModule(device, module, nullptr);
+    if (pr != VK_SUCCESS)
+        throw std::runtime_error("could not create the snapshot pipeline");
+}
+
+void build_accumulate_pipeline(AcuNr* nr) {
+    VkDevice device = nr->ctx.device;
+    VkDescriptorSetLayoutBinding bindings[3]{};
+    for (int i = 0; i < 3; ++i) {
+        bindings[i].binding = uint32_t(i);
+        bindings[i].descriptorType =
+            i < 2 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        bindings[i].descriptorCount = 1;
+        bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    }
+    VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    li.bindingCount = 3;
+    li.pBindings = bindings;
+    if (vkCreateDescriptorSetLayout(device, &li, nullptr, &nr->accSetLayout) != VK_SUCCESS)
+        throw std::runtime_error("could not create the accumulate descriptor layout");
+    VkPushConstantRange push{};
+    push.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    push.size = sizeof(AccPush);
+    VkPipelineLayoutCreateInfo pi{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pi.setLayoutCount = 1;
+    pi.pSetLayouts = &nr->accSetLayout;
+    pi.pushConstantRangeCount = 1;
+    pi.pPushConstantRanges = &push;
+    if (vkCreatePipelineLayout(device, &pi, nullptr, &nr->accPipelineLayout) != VK_SUCCESS)
+        throw std::runtime_error("could not create the accumulate pipeline layout");
+    VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    mi.codeSize = sizeof(kAccumulateSpv);
+    mi.pCode = kAccumulateSpv;
+    VkShaderModule module = VK_NULL_HANDLE;
+    if (vkCreateShaderModule(device, &mi, nullptr, &module) != VK_SUCCESS)
+        throw std::runtime_error("could not create the accumulate shader module");
+    VkPipelineShaderStageCreateInfo stage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+    stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    stage.module = module;
+    stage.pName = "main";
+    VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    ci.stage = stage;
+    ci.layout = nr->accPipelineLayout;
+    VkResult pr = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &ci, nullptr, &nr->accPipeline);
+    vkDestroyShaderModule(device, module, nullptr);
+    if (pr != VK_SUCCESS)
+        throw std::runtime_error("could not create the accumulate pipeline");
+}
+
+void write_apply_set(AcuNr* nr, int s, int q) {
+    VkDevice device = nr->ctx.device;
     VkDescriptorImageInfo colour{};
     colour.imageView = nr->colourView;
     colour.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
     VkDescriptorImageInfo netOut{};
-    netOut.sampler = nr->applySampler;
-    netOut.imageView = nr->netOutView;
+    netOut.sampler = nr->linearSampler;
+    netOut.imageView = nr->out[s].view;
     netOut.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
     VkDescriptorImageInfo netIn{};
-    netIn.sampler = nr->applySampler;
-    netIn.imageView = nr->netInView;
+    netIn.sampler = nr->linearSampler;
+    netIn.imageView = nr->in[s].view;
     netIn.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-    VkWriteDescriptorSet writes[3]{};
+    VkDescriptorImageInfo acc{};
+    acc.sampler = nr->linearSampler;
+    acc.imageView = nr->acc[s][q].view;
+    acc.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    VkWriteDescriptorSet writes[4]{};
     writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    writes[0].dstSet = nr->applySet;
+    writes[0].dstSet = nr->applySet[s][q];
     writes[0].dstBinding = 0;
     writes[0].descriptorCount = 1;
     writes[0].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
     writes[0].pImageInfo = &colour;
     writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    writes[1].dstSet = nr->applySet;
+    writes[1].dstSet = nr->applySet[s][q];
     writes[1].dstBinding = 1;
     writes[1].descriptorCount = 1;
     writes[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     writes[1].pImageInfo = &netOut;
     writes[2].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    writes[2].dstSet = nr->applySet;
+    writes[2].dstSet = nr->applySet[s][q];
     writes[2].dstBinding = 2;
     writes[2].descriptorCount = 1;
     writes[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     writes[2].pImageInfo = &netIn;
+    writes[3].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[3].dstSet = nr->applySet[s][q];
+    writes[3].dstBinding = 3;
+    writes[3].descriptorCount = 1;
+    writes[3].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[3].pImageInfo = &acc;
+    vkUpdateDescriptorSets(device, 4, writes, 0, nullptr);
+}
+
+void write_acc_set(AcuNr* nr, int s, int q) {
+    VkDevice device = nr->ctx.device;
+    VkDescriptorImageInfo prev{};
+    prev.sampler = nr->linearSampler;
+    prev.imageView = nr->acc[s][q].view;
+    prev.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    VkDescriptorImageInfo motion{};
+    motion.sampler = nr->linearSampler;
+    motion.imageView = nr->motionView;
+    motion.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    VkDescriptorImageInfo next{};
+    next.imageView = nr->acc[s][1 - q].view;
+    next.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    VkWriteDescriptorSet writes[3]{};
+    writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[0].dstSet = nr->accSet[s][q];
+    writes[0].dstBinding = 0;
+    writes[0].descriptorCount = 1;
+    writes[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[0].pImageInfo = &prev;
+    writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[1].dstSet = nr->accSet[s][q];
+    writes[1].dstBinding = 1;
+    writes[1].descriptorCount = 1;
+    writes[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[1].pImageInfo = &motion;
+    writes[2].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[2].dstSet = nr->accSet[s][q];
+    writes[2].dstBinding = 2;
+    writes[2].descriptorCount = 1;
+    writes[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    writes[2].pImageInfo = &next;
     vkUpdateDescriptorSets(device, 3, writes, 0, nullptr);
 }
 
-void build_scaled(AcuNr* nr) {
-    check_net_format(nr->ctx.physical, kColourFormat, "VK_FORMAT_R8G8B8A8_UNORM", true);
-    check_net_format(nr->ctx.physical, kDepthFormat, "VK_FORMAT_R32_SFLOAT", false);
-    check_net_format(nr->ctx.physical, kMotionFormat, "VK_FORMAT_R16G16_SFLOAT", true);
-    // ctx.image settles a sampled image to SHADER_READ_ONLY_OPTIMAL; the scaled path keeps GENERAL.
-    nr->netColour = nr->ctx.image(nr->netW, nr->netH, kColourFormat, true, false, true);
-    nr->ctx.transition(nr->netColour, VK_IMAGE_LAYOUT_GENERAL);
-    nr->netRef = nr->ctx.image(nr->netW, nr->netH, kColourFormat, true, false, false);
-    nr->ctx.transition(nr->netRef, VK_IMAGE_LAYOUT_GENERAL);
-    nr->netDepth = nr->ctx.image(nr->netW, nr->netH, kDepthFormat, true, false, true);
-    nr->ctx.transition(nr->netDepth, VK_IMAGE_LAYOUT_GENERAL);
-    nr->netMotion = nr->ctx.image(nr->netW, nr->netH, kMotionFormat, true, false, true);
-    nr->ctx.transition(nr->netMotion, VK_IMAGE_LAYOUT_GENERAL);
-    build_apply(nr);
+void write_snap_set(AcuNr* nr, int p, int q) {
+    VkDevice device = nr->ctx.device;
+    VkDescriptorImageInfo colour{};
+    colour.sampler = nr->linearSampler;
+    colour.imageView = nr->colourView;
+    colour.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    VkDescriptorImageInfo depth{};
+    depth.sampler = nr->linearSampler;
+    depth.imageView = nr->depthView;
+    depth.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    VkDescriptorImageInfo history{};
+    history.sampler = nr->linearSampler;
+    history.imageView = nr->acc[1 - p][q].view;
+    history.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    VkDescriptorImageInfo out{};
+    out.imageView = nr->out[p].view;
+    out.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    VkDescriptorImageInfo in{};
+    in.imageView = nr->in[p].view;
+    in.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    VkDescriptorImageInfo snapDepth{};
+    snapDepth.imageView = nr->snapDepth.view;
+    snapDepth.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    VkDescriptorImageInfo snapMotion{};
+    snapMotion.imageView = nr->snapMotion.view;
+    snapMotion.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    VkWriteDescriptorSet writes[7]{};
+    writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[0].dstSet = nr->snapSet[p][q];
+    writes[0].dstBinding = 0;
+    writes[0].descriptorCount = 1;
+    writes[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[0].pImageInfo = &colour;
+    writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[1].dstSet = nr->snapSet[p][q];
+    writes[1].dstBinding = 1;
+    writes[1].descriptorCount = 1;
+    writes[1].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[1].pImageInfo = &depth;
+    writes[2].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[2].dstSet = nr->snapSet[p][q];
+    writes[2].dstBinding = 2;
+    writes[2].descriptorCount = 1;
+    writes[2].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[2].pImageInfo = &history;
+    writes[3].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[3].dstSet = nr->snapSet[p][q];
+    writes[3].dstBinding = 3;
+    writes[3].descriptorCount = 1;
+    writes[3].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    writes[3].pImageInfo = &out;
+    writes[4].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[4].dstSet = nr->snapSet[p][q];
+    writes[4].dstBinding = 4;
+    writes[4].descriptorCount = 1;
+    writes[4].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    writes[4].pImageInfo = &in;
+    writes[5].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[5].dstSet = nr->snapSet[p][q];
+    writes[5].dstBinding = 5;
+    writes[5].descriptorCount = 1;
+    writes[5].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    writes[5].pImageInfo = &snapDepth;
+    writes[6].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[6].dstSet = nr->snapSet[p][q];
+    writes[6].dstBinding = 6;
+    writes[6].descriptorCount = 1;
+    writes[6].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    writes[6].pImageInfo = &snapMotion;
+    vkUpdateDescriptorSets(device, 7, writes, 0, nullptr);
 }
 
-void barrier_images(VkCommandBuffer cmd, VkImage* images, int count, VkPipelineStageFlags srcStage,
-    VkAccessFlags srcAccess, VkPipelineStageFlags dstStage, VkAccessFlags dstAccess) {
-    VkImageMemoryBarrier b[4]{};
-    for (int i = 0; i < count; ++i) {
-        b[i].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-        b[i].oldLayout = b[i].newLayout = VK_IMAGE_LAYOUT_GENERAL;
-        b[i].srcQueueFamilyIndex = b[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        b[i].srcAccessMask = srcAccess;
-        b[i].dstAccessMask = dstAccess;
-        b[i].image = images[i];
-        b[i].subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+void build_desc_sets(AcuNr* nr) {
+    VkDevice device = nr->ctx.device;
+    VkDescriptorPoolSize sizes[2]{};
+    sizes[0].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    sizes[0].descriptorCount = 24;
+    sizes[1].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    sizes[1].descriptorCount = 32;
+    VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    dpi.maxSets = 12;
+    dpi.poolSizeCount = 2;
+    dpi.pPoolSizes = sizes;
+    if (vkCreateDescriptorPool(device, &dpi, nullptr, &nr->descPool) != VK_SUCCESS)
+        throw std::runtime_error("could not create the async descriptor pool");
+    VkDescriptorSetLayout applyLayouts[4] = {
+        nr->applySetLayout, nr->applySetLayout, nr->applySetLayout, nr->applySetLayout};
+    VkDescriptorSet applySets[4]{};
+    VkDescriptorSetAllocateInfo applyAi{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    applyAi.descriptorPool = nr->descPool;
+    applyAi.descriptorSetCount = 4;
+    applyAi.pSetLayouts = applyLayouts;
+    if (vkAllocateDescriptorSets(device, &applyAi, applySets) != VK_SUCCESS)
+        throw std::runtime_error("could not allocate the apply descriptor sets");
+    nr->applySet[0][0] = applySets[0];
+    nr->applySet[0][1] = applySets[1];
+    nr->applySet[1][0] = applySets[2];
+    nr->applySet[1][1] = applySets[3];
+    VkDescriptorSetLayout accLayouts[4] = {
+        nr->accSetLayout, nr->accSetLayout, nr->accSetLayout, nr->accSetLayout};
+    VkDescriptorSet accSets[4]{};
+    VkDescriptorSetAllocateInfo accAi{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    accAi.descriptorPool = nr->descPool;
+    accAi.descriptorSetCount = 4;
+    accAi.pSetLayouts = accLayouts;
+    if (vkAllocateDescriptorSets(device, &accAi, accSets) != VK_SUCCESS)
+        throw std::runtime_error("could not allocate the accumulate descriptor sets");
+    nr->accSet[0][0] = accSets[0];
+    nr->accSet[0][1] = accSets[1];
+    nr->accSet[1][0] = accSets[2];
+    nr->accSet[1][1] = accSets[3];
+    VkDescriptorSetLayout snapLayouts[4] = {
+        nr->snapSetLayout, nr->snapSetLayout, nr->snapSetLayout, nr->snapSetLayout};
+    VkDescriptorSet snapSets[4]{};
+    VkDescriptorSetAllocateInfo snapAi{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    snapAi.descriptorPool = nr->descPool;
+    snapAi.descriptorSetCount = 4;
+    snapAi.pSetLayouts = snapLayouts;
+    if (vkAllocateDescriptorSets(device, &snapAi, snapSets) != VK_SUCCESS)
+        throw std::runtime_error("could not allocate the snapshot descriptor sets");
+    nr->snapSet[0][0] = snapSets[0];
+    nr->snapSet[0][1] = snapSets[1];
+    nr->snapSet[1][0] = snapSets[2];
+    nr->snapSet[1][1] = snapSets[3];
+    for (int s = 0; s < 2; ++s)
+        for (int q = 0; q < 2; ++q)
+            write_apply_set(nr, s, q);
+    for (int s = 0; s < 2; ++s)
+        for (int q = 0; q < 2; ++q)
+            write_acc_set(nr, s, q);
+    for (int p = 0; p < 2; ++p)
+        for (int q = 0; q < 2; ++q)
+            write_snap_set(nr, p, q);
+}
+
+void build_async(AcuNr* nr) {
+    check_net_format(nr->ctx.physical, kNetColourFormat, "VK_FORMAT_R32G32B32A32_SFLOAT");
+    for (int s = 0; s < 2; ++s) {
+        nr->out[s] = nr->ctx.image(nr->netW, nr->netH, kNetColourFormat, true, false, true);
+        nr->ctx.transition(nr->out[s], VK_IMAGE_LAYOUT_GENERAL);
+        nr->in[s] = nr->ctx.image(nr->netW, nr->netH, kNetColourFormat, true, false, true);
+        nr->ctx.transition(nr->in[s], VK_IMAGE_LAYOUT_GENERAL);
+        for (int q = 0; q < 2; ++q) {
+            nr->acc[s][q] = nr->ctx.image(nr->netW, nr->netH, kAccFormat, true, false, true);
+            nr->ctx.transition(nr->acc[s][q], VK_IMAGE_LAYOUT_GENERAL);
+        }
     }
-    vkCmdPipelineBarrier(cmd, srcStage, dstStage, 0, 0, nullptr, 0, nullptr, count, b);
+    nr->snapDepth = nr->ctx.image(nr->netW, nr->netH, kDepthFormat, true, false, true);
+    nr->ctx.transition(nr->snapDepth, VK_IMAGE_LAYOUT_GENERAL);
+    nr->snapMotion = nr->ctx.image(nr->netW, nr->netH, kMotionFormat, true, false, true);
+    nr->ctx.transition(nr->snapMotion, VK_IMAGE_LAYOUT_GENERAL);
+    VkDevice device = nr->ctx.device;
+    nr->colourView = make_view(device, nr->colourImage, kColourFormat);
+    nr->depthView = make_view(device, nr->depthImage, kDepthFormat);
+    nr->motionView = make_view(device, nr->motionImage, kMotionFormat);
+    VkSamplerCreateInfo si{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
+    si.magFilter = si.minFilter = VK_FILTER_LINEAR;
+    si.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+    si.addressModeU = si.addressModeV = si.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+    si.unnormalizedCoordinates = VK_FALSE;
+    if (vkCreateSampler(device, &si, nullptr, &nr->linearSampler) != VK_SUCCESS)
+        throw std::runtime_error("could not create the async sampler");
+    build_apply_pipeline(nr);
+    build_snapshot_pipeline(nr);
+    build_accumulate_pipeline(nr);
+    build_desc_sets(nr);
 }
 
-void barrier_net(VkCommandBuffer cmd, AcuNr* nr, VkPipelineStageFlags srcStage, VkAccessFlags srcAccess,
-    VkPipelineStageFlags dstStage, VkAccessFlags dstAccess) {
-    VkImage images[4] = {nr->netColour.handle, nr->netRef.handle, nr->netDepth.handle, nr->netMotion.handle};
-    barrier_images(cmd, images, 4, srcStage, srcAccess, dstStage, dstAccess);
+void record_accumulate(AcuNr* nr, VkCommandBuffer cmd, int s, const AcuNrFrame* frame) {
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, nr->accPipeline);
+    VkDescriptorSet set = nr->accSet[s][nr->pp[s]];
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, nr->accPipelineLayout, 0, 1, &set, 0, nullptr);
+    AccPush push{nr->netW, nr->netH, 1.0f / float(nr->netW), 1.0f / float(nr->netH), frame->motionScaleX,
+        frame->motionScaleY};
+    vkCmdPushConstants(cmd, nr->accPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
+    vkCmdDispatch(cmd, (nr->netW + 7) / 8, (nr->netH + 7) / 8, 1);
 }
 
-void blit_full(VkCommandBuffer cmd, VkImage src, uint32_t srcW, uint32_t srcH, VkImage dst, uint32_t dstW,
-    uint32_t dstH, VkFilter filter) {
-    VkImageBlit r{};
-    r.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    r.srcOffsets[0] = {0, 0, 0};
-    r.srcOffsets[1] = {int32_t(srcW), int32_t(srcH), 1};
-    r.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    r.dstOffsets[0] = {0, 0, 0};
-    r.dstOffsets[1] = {int32_t(dstW), int32_t(dstH), 1};
-    vkCmdBlitImage(cmd, src, VK_IMAGE_LAYOUT_GENERAL, dst, VK_IMAGE_LAYOUT_GENERAL, 1, &r, filter);
+void record_snapshot(AcuNr* nr, VkCommandBuffer cmd, int p, uint32_t hasHistory) {
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, nr->snapPipeline);
+    VkDescriptorSet set = nr->snapSet[p][nr->pp[1 - p]];
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, nr->snapPipelineLayout, 0, 1, &set, 0, nullptr);
+    SnapPush push{nr->netW, nr->netH, 1.0f / float(nr->netW), 1.0f / float(nr->netH), nr->width, nr->height,
+        hasHistory};
+    vkCmdPushConstants(cmd, nr->snapPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
+    vkCmdDispatch(cmd, (nr->netW + 7) / 8, (nr->netH + 7) / 8, 1);
 }
 
-void record_downscale(AcuNr* nr, VkCommandBuffer cmd) {
-    barrier_net(cmd, nr, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-        VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-        VK_ACCESS_TRANSFER_WRITE_BIT);
-    blit_full(cmd, nr->colourImage, nr->width, nr->height, nr->netColour.handle, nr->netW, nr->netH,
-        VK_FILTER_LINEAR);
-    blit_full(cmd, nr->depthImage, nr->width, nr->height, nr->netDepth.handle, nr->netW, nr->netH,
-        VK_FILTER_NEAREST);
-    blit_full(cmd, nr->motionImage, nr->width, nr->height, nr->netMotion.handle, nr->netW, nr->netH,
-        VK_FILTER_LINEAR);
+void clear_slot_motion(AcuNr* nr, VkCommandBuffer cmd, int p) {
+    VkClearColorValue zero{};
+    VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    vkCmdClearColorImage(cmd, nr->acc[p][nr->pp[p]].handle, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &range);
 }
 
-void record_net_ref_copy(AcuNr* nr, VkCommandBuffer cmd) {
-    barrier_images(cmd, &nr->netColour.handle, 1, VK_PIPELINE_STAGE_TRANSFER_BIT,
-        VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
-    VkImageCopy c{};
-    c.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    c.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-    c.extent = {nr->netW, nr->netH, 1};
-    vkCmdCopyImage(cmd, nr->netColour.handle, VK_IMAGE_LAYOUT_GENERAL, nr->netRef.handle,
-        VK_IMAGE_LAYOUT_GENERAL, 1, &c);
-    barrier_net(cmd, nr, VK_PIPELINE_STAGE_TRANSFER_BIT,
-        VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-        VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
-}
-
-void record_net_engine(AcuNr* nr, VkCommandBuffer cmd, const AcuNrFrame* frame) {
-    nr::EngineFrame ef;
-    ef.colour = colour_frame(nr->netColour.handle, kColourFormat, kColourUsage, nr->netW, nr->netH);
-    ef.motion = colour_frame(nr->netMotion.handle, kMotionFormat,
-        VkImageUsageFlags(kAuxUsage | VK_IMAGE_USAGE_STORAGE_BIT), nr->netW, nr->netH);
-    ef.depth = colour_frame(nr->netDepth.handle, kDepthFormat,
-        VkImageUsageFlags(kAuxUsage | VK_IMAGE_USAGE_STORAGE_BIT), nr->netW, nr->netH);
-    ef.motion_scale_x = frame->motionScaleX;
-    ef.motion_scale_y = frame->motionScaleY;
-    ef.depth_inverted = frame->depthInverted != 0;
-    ef.reset = frame->reset != 0 || nr->frames == 0;
-    ef.feature = 1;
-    nr::Controls c;
-    c.intensity = frame->intensity;
-    c.reuse_every = nr->reuseEvery;
-    nr->runtime->record_engine(cmd, ef, c);
-}
-
-void record_apply_delta(AcuNr* nr, VkCommandBuffer cmd) {
-    barrier_images(cmd, &nr->netColour.handle, 1, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-        VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
-    barrier_images(cmd, &nr->colourImage, 1, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT,
-        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+void record_apply(AcuNr* nr, VkCommandBuffer cmd) {
+    int s = nr->applied;
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, nr->applyPipeline);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, nr->applyPipelineLayout, 0, 1, &nr->applySet,
-        0, nullptr);
-    ApplyPush push{nr->width, nr->height, 1.0f / float(nr->width), 1.0f / float(nr->height)};
+    VkDescriptorSet set = nr->applySet[s][nr->pp[s]];
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, nr->applyPipelineLayout, 0, 1, &set, 0, nullptr);
+    ApplyPush push{nr->width, nr->height, 1.0f / float(nr->width), 1.0f / float(nr->height),
+        edit_strength(nr->netW, nr->width)};
     vkCmdPushConstants(cmd, nr->applyPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
     vkCmdDispatch(cmd, (nr->width + 7) / 8, (nr->height + 7) / 8, 1);
 }
 
-void record_apply_out(AcuNr* nr, VkCommandBuffer cmd) {
-    barrier_images(cmd, &nr->colourImage, 1, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-        VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0);
-}
-
-void record_scaled_frame(AcuNr* nr, VkCommandBuffer cmd, const AcuNrFrame* frame) {
-    record_downscale(nr, cmd);
-    record_net_ref_copy(nr, cmd);
-    record_net_engine(nr, cmd, frame);
-    record_apply_delta(nr, cmd);
-    record_apply_out(nr, cmd);
-}
-
-void record_direct_frame(AcuNr* nr, VkCommandBuffer cmd, const AcuNrFrame* frame) {
+void record_job_engine(AcuNr* nr, VkCommandBuffer cmd, int p, bool hasHistory, const AcuNrFrame* frame) {
     nr::EngineFrame ef;
-    ef.colour = colour_frame(nr->colourImage, kColourFormat, kColourUsage, nr->width, nr->height);
-    ef.motion = colour_frame(nr->motionImage, kMotionFormat, kAuxUsage, nr->width, nr->height);
-    ef.depth = colour_frame(nr->depthImage, kDepthFormat, kAuxUsage, nr->width, nr->height);
-    ef.motion_scale_x = frame->motionScaleX;
-    ef.motion_scale_y = frame->motionScaleY;
+    ef.colour = colour_frame(nr->out[p].handle, kNetColourFormat, kNetUsage, nr->netW, nr->netH);
+    ef.motion = colour_frame(nr->snapMotion.handle, kMotionFormat, kNetUsage, nr->netW, nr->netH);
+    ef.depth = colour_frame(nr->snapDepth.handle, kDepthFormat, kNetUsage, nr->netW, nr->netH);
+    ef.motion_scale_x = 1.0f;
+    ef.motion_scale_y = 1.0f;
     ef.depth_inverted = frame->depthInverted != 0;
-    ef.reset = frame->reset != 0 || nr->frames == 0;
+    ef.reset = nr->needReset || !hasHistory;
     ef.feature = 1;
     nr::Controls c;
     c.intensity = frame->intensity;
-    c.reuse_every = nr->reuseEvery;
+    c.reuse_every = 0;
     nr->runtime->record_engine(cmd, ef, c);
 }
 
@@ -856,23 +1124,29 @@ void build_ring(AcuNr* nr) {
     ai.commandBufferCount = 3;
     if (vkAllocateCommandBuffers(nr->ctx.device, &ai, nr->cmds) != VK_SUCCESS)
         throw std::runtime_error("could not allocate command buffers");
+    VkCommandBufferAllocateInfo ji{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    ji.commandPool = nr->pool;
+    ji.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    ji.commandBufferCount = 2;
+    if (vkAllocateCommandBuffers(nr->ctx.device, &ji, nr->jobCmds) != VK_SUCCESS)
+        throw std::runtime_error("could not allocate job command buffers");
     VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     fi.flags = VK_FENCE_CREATE_SIGNALED_BIT; // the first wait of each slot must pass without a prior submit
     for (int i = 0; i < 3; ++i)
         if (vkCreateFence(nr->ctx.device, &fi, nullptr, &nr->fences[i]) != VK_SUCCESS)
             throw std::runtime_error("could not create ring fences");
+    for (int i = 0; i < 2; ++i)
+        if (vkCreateFence(nr->ctx.device, &fi, nullptr, &nr->jobFences[i]) != VK_SUCCESS)
+            throw std::runtime_error("could not create job fences");
+    nr->q0Timeline = make_timeline(nr->ctx.device);
+    nr->jobTimeline = make_timeline(nr->ctx.device);
 }
 
 void release_gpu(AcuNr* nr) {
     if (nr->ctx.device)
-        vkQueueWaitIdle(nr->ctx.queue);
+        vkDeviceWaitIdle(nr->ctx.device);
     nr->runtime.reset();
     if (nr->ctx.device) {
-        if (nr->applyPool) {
-            vkDestroyDescriptorPool(nr->ctx.device, nr->applyPool, nullptr);
-            nr->applyPool = VK_NULL_HANDLE;
-            nr->applySet = VK_NULL_HANDLE;
-        }
         if (nr->applyPipeline) {
             vkDestroyPipeline(nr->ctx.device, nr->applyPipeline, nullptr);
             nr->applyPipeline = VK_NULL_HANDLE;
@@ -885,42 +1159,95 @@ void release_gpu(AcuNr* nr) {
             vkDestroyDescriptorSetLayout(nr->ctx.device, nr->applySetLayout, nullptr);
             nr->applySetLayout = VK_NULL_HANDLE;
         }
-        if (nr->applySampler) {
-            vkDestroySampler(nr->ctx.device, nr->applySampler, nullptr);
-            nr->applySampler = VK_NULL_HANDLE;
+        if (nr->snapPipeline) {
+            vkDestroyPipeline(nr->ctx.device, nr->snapPipeline, nullptr);
+            nr->snapPipeline = VK_NULL_HANDLE;
+        }
+        if (nr->snapPipelineLayout) {
+            vkDestroyPipelineLayout(nr->ctx.device, nr->snapPipelineLayout, nullptr);
+            nr->snapPipelineLayout = VK_NULL_HANDLE;
+        }
+        if (nr->snapSetLayout) {
+            vkDestroyDescriptorSetLayout(nr->ctx.device, nr->snapSetLayout, nullptr);
+            nr->snapSetLayout = VK_NULL_HANDLE;
+        }
+        if (nr->accPipeline) {
+            vkDestroyPipeline(nr->ctx.device, nr->accPipeline, nullptr);
+            nr->accPipeline = VK_NULL_HANDLE;
+        }
+        if (nr->accPipelineLayout) {
+            vkDestroyPipelineLayout(nr->ctx.device, nr->accPipelineLayout, nullptr);
+            nr->accPipelineLayout = VK_NULL_HANDLE;
+        }
+        if (nr->accSetLayout) {
+            vkDestroyDescriptorSetLayout(nr->ctx.device, nr->accSetLayout, nullptr);
+            nr->accSetLayout = VK_NULL_HANDLE;
+        }
+        if (nr->descPool) {
+            vkDestroyDescriptorPool(nr->ctx.device, nr->descPool, nullptr);
+            nr->descPool = VK_NULL_HANDLE;
+            for (int s = 0; s < 2; ++s)
+                for (int q = 0; q < 2; ++q)
+                    nr->applySet[s][q] = nr->accSet[s][q] = nr->snapSet[s][q] = VK_NULL_HANDLE;
+        }
+        if (nr->linearSampler) {
+            vkDestroySampler(nr->ctx.device, nr->linearSampler, nullptr);
+            nr->linearSampler = VK_NULL_HANDLE;
         }
         if (nr->colourView) {
             vkDestroyImageView(nr->ctx.device, nr->colourView, nullptr);
             nr->colourView = VK_NULL_HANDLE;
         }
-        if (nr->netOutView) {
-            vkDestroyImageView(nr->ctx.device, nr->netOutView, nullptr);
-            nr->netOutView = VK_NULL_HANDLE;
+        if (nr->depthView) {
+            vkDestroyImageView(nr->ctx.device, nr->depthView, nullptr);
+            nr->depthView = VK_NULL_HANDLE;
         }
-        if (nr->netInView) {
-            vkDestroyImageView(nr->ctx.device, nr->netInView, nullptr);
-            nr->netInView = VK_NULL_HANDLE;
+        if (nr->motionView) {
+            vkDestroyImageView(nr->ctx.device, nr->motionView, nullptr);
+            nr->motionView = VK_NULL_HANDLE;
         }
-        if (nr->netColour.handle)
-            nr->ctx.destroy(nr->netColour);
-        if (nr->netRef.handle)
-            nr->ctx.destroy(nr->netRef);
-        if (nr->netDepth.handle)
-            nr->ctx.destroy(nr->netDepth);
-        if (nr->netMotion.handle)
-            nr->ctx.destroy(nr->netMotion);
+        for (int s = 0; s < 2; ++s) {
+            if (nr->out[s].handle)
+                nr->ctx.destroy(nr->out[s]);
+            if (nr->in[s].handle)
+                nr->ctx.destroy(nr->in[s]);
+            for (int q = 0; q < 2; ++q)
+                if (nr->acc[s][q].handle)
+                    nr->ctx.destroy(nr->acc[s][q]);
+        }
+        if (nr->snapDepth.handle)
+            nr->ctx.destroy(nr->snapDepth);
+        if (nr->snapMotion.handle)
+            nr->ctx.destroy(nr->snapMotion);
         for (int i = 0; i < 3; ++i)
             if (nr->fences[i]) {
                 vkDestroyFence(nr->ctx.device, nr->fences[i], nullptr);
                 nr->fences[i] = VK_NULL_HANDLE;
             }
+        for (int i = 0; i < 2; ++i)
+            if (nr->jobFences[i]) {
+                vkDestroyFence(nr->ctx.device, nr->jobFences[i], nullptr);
+                nr->jobFences[i] = VK_NULL_HANDLE;
+            }
         if (nr->pool) {
             vkDestroyCommandPool(nr->ctx.device, nr->pool, nullptr);
             nr->pool = VK_NULL_HANDLE;
+            for (int i = 0; i < 3; ++i)
+                nr->cmds[i] = VK_NULL_HANDLE;
+            for (int i = 0; i < 2; ++i)
+                nr->jobCmds[i] = VK_NULL_HANDLE;
         }
         if (nr->timeline) {
             vkDestroySemaphore(nr->ctx.device, nr->timeline, nullptr);
             nr->timeline = VK_NULL_HANDLE;
+        }
+        if (nr->q0Timeline) {
+            vkDestroySemaphore(nr->ctx.device, nr->q0Timeline, nullptr);
+            nr->q0Timeline = VK_NULL_HANDLE;
+        }
+        if (nr->jobTimeline) {
+            vkDestroySemaphore(nr->ctx.device, nr->jobTimeline, nullptr);
+            nr->jobTimeline = VK_NULL_HANDLE;
         }
         if (nr->colourImage) {
             vkDestroyImage(nr->ctx.device, nr->colourImage, nullptr);
@@ -1005,6 +1332,7 @@ void worker_main(AcuNr* nr) {
         nr->ctx.want_luid = true;
         choose_vulkan_luid(nr, gpus);
         nr->ctx.timeline_semaphore = true;
+        nr->ctx.async_compute = true;
         nr->ctx.extra_extensions = {
             VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME, VK_KHR_EXTERNAL_SEMAPHORE_WIN32_EXTENSION_NAME};
         try {
@@ -1036,22 +1364,21 @@ void worker_main(AcuNr* nr) {
         host.instance = nr->ctx.instance;
         host.physical = nr->ctx.physical;
         host.device = nr->ctx.device;
-        host.queue = nr->ctx.queue;
+        host.queue = nr->ctx.queue2;
         host.queue_family = nr->ctx.family;
         std::string root = to_utf8(nr->root);
         nr::RuntimeConfig config;
         config.root = root;
         config.width = nr->netW;
         config.height = nr->netH;
-        config.colour_format = kColourFormat;
+        config.colour_format = kNetColourFormat;
         config.motion_point = true;
-        config.reuse = nr->reuseEvery >= 2;
+        config.reuse = false;
         nr::TemporalConfig temporal;
         temporal.enable = true;
         temporal.shaders = root + "/dlssnr-amd/shaders/temporal";
         nr->runtime = std::make_unique<nr::Runtime>(host, config, nr::ControlMaskConfig{}, temporal);
-        if (nr->scaled)
-            build_scaled(nr);
+        build_async(nr);
         warm_up(nr);
         build_ring(nr);
         nr->warmupSecs = secs_since(nr->start);
@@ -1090,7 +1417,6 @@ AcuNr* acu_nr_create(ID3D12CommandQueue* queue, const AcuNrConfig* config) {
     NetSize picked = pick_network_size(config->width, config->height, config->networkWidth, config->networkHeight);
     nr->netW = picked.w;
     nr->netH = picked.h;
-    nr->scaled = nr->netW != nr->width || nr->netH != nr->height;
     nr->start = std::chrono::steady_clock::now();
     config->colour->AddRef();
     nr->callerColour = config->colour;
@@ -1175,11 +1501,12 @@ const char* acu_nr_status(AcuNr* nr) {
         return nr->statusText.c_str();
     }
     float ms = nr->runtime ? nr->runtime->average_gpu_ms() : 0.0f;
-    char b[96]{};
-    std::snprintf(b, sizeof b, "activa a %ux%u, GPU %.1f ms", nr->netW, nr->netH, double(ms));
+    char lat[32]{};
+    std::string latS = latency_text(nr->latSum, nr->latCount, lat, sizeof lat);
+    char b[128]{};
+    std::snprintf(b, sizeof b, "activa a %ux%u (asíncrona), GPU %.1f ms, latencia %s cuadros", nr->netW, nr->netH,
+        double(ms), latS.c_str());
     nr->statusText = b;
-    if (nr->reuseEvery >= 2)
-        nr->statusText += " (reuso cada " + std::to_string(nr->reuseEvery) + ")";
     return nr->statusText.c_str();
 }
 
@@ -1188,7 +1515,8 @@ int acu_nr_run(AcuNr* nr, const AcuNrFrame* frame) {
         return 0;
     if (nr->state.load() != ACU_NR_READY)
         return 0;
-    uint64_t slot = nr->frames % 3;
+    uint64_t t = nr->frames;
+    uint64_t slot = t % 3;
     VkFence fence = nr->fences[slot];
     VkResult w = vkWaitForFences(nr->ctx.device, 1, &fence, VK_TRUE, 2000000000ull);
     if (w != VK_SUCCESS) {
@@ -1215,6 +1543,30 @@ int acu_nr_run(AcuNr* nr, const AcuNrFrame* frame) {
     }
     ID3D12CommandList* inLists[1] = {nr->copyIn};
     nr->queue->ExecuteCommandLists(1, inLists);
+    if (nr->jobInFlight) {
+        uint64_t reached = 0;
+        if (vkGetSemaphoreCounterValue(nr->ctx.device, nr->jobTimeline, &reached) == VK_SUCCESS &&
+            reached >= nr->jobTarget) {
+            nr->jobInFlight = false;
+            if (!nr->jobDiscard) {
+                nr->applied = nr->jobSlot;
+                nr->appliedJob = nr->jobTarget;
+                nr->latSum += t - nr->jobLaunchFrame;
+                ++nr->latCount;
+            }
+        }
+    }
+    if (frame->reset) {
+        nr->applied = -1;
+        if (nr->jobInFlight)
+            nr->jobDiscard = true;
+        nr->needReset = true;
+    }
+    uint64_t every = nr->reuseEvery > 1 ? uint64_t(nr->reuseEvery) : 1;
+    bool launch =
+        !nr->jobInFlight && (nr->applied == -1 || nr->needReset || t - nr->lastLaunch >= every);
+    int p = nr->applied == -1 ? 0 : 1 - nr->applied;
+    bool hasHistory = nr->applied != -1 && !nr->needReset;
     VkCommandBuffer cmd = nr->cmds[slot];
     if (vkResetCommandBuffer(cmd, 0) != VK_SUCCESS) {
         fail_nr(nr, "could not reset a command buffer");
@@ -1227,12 +1579,27 @@ int acu_nr_run(AcuNr* nr, const AcuNrFrame* frame) {
         return 0;
     }
     VkImage imgs[3] = {nr->colourImage, nr->depthImage, nr->motionImage};
-    ownership(cmd, imgs, nr->ctx.family, true);
     try {
-        if (nr->scaled)
-            record_scaled_frame(nr, cmd, frame);
-        else
-            record_direct_frame(nr, cmd, frame);
+        mem_barrier(cmd);
+        ownership(cmd, imgs, nr->ctx.family, true);
+        if (nr->applied != -1) {
+            record_accumulate(nr, cmd, nr->applied, frame);
+            nr->pp[nr->applied] = 1 - nr->pp[nr->applied];
+            mem_barrier(cmd);
+        }
+        if (nr->jobInFlight && !nr->jobDiscard) {
+            record_accumulate(nr, cmd, nr->jobSlot, frame);
+            nr->pp[nr->jobSlot] = 1 - nr->pp[nr->jobSlot];
+            mem_barrier(cmd);
+        }
+        if (launch) {
+            record_snapshot(nr, cmd, p, hasHistory ? 1u : 0u);
+            mem_barrier(cmd);
+            clear_slot_motion(nr, cmd, p);
+            mem_barrier(cmd);
+        }
+        if (nr->applied != -1)
+            record_apply(nr, cmd);
     } catch (const std::exception& e) {
         fail_nr(nr, e.what());
         return 0;
@@ -1252,26 +1619,93 @@ int acu_nr_run(AcuNr* nr, const AcuNrFrame* frame) {
         return 0;
     }
     nr->fenceValue = done;
+    uint64_t q0Sig = ++nr->q0Value;
+    VkSemaphore waitSems[2] = {nr->timeline, nr->jobTimeline};
+    uint64_t waitVals[2] = {ready, nr->appliedJob};
+    VkSemaphore sigSems[2] = {nr->timeline, nr->q0Timeline};
+    uint64_t sigVals[2] = {done, q0Sig};
     VkTimelineSemaphoreSubmitInfo ts{VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
-    ts.waitSemaphoreValueCount = 1;
-    ts.pWaitSemaphoreValues = &ready;
-    ts.signalSemaphoreValueCount = 1;
-    ts.pSignalSemaphoreValues = &done;
-    VkPipelineStageFlags stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    ts.waitSemaphoreValueCount = nr->appliedJob > 0 ? 2u : 1u;
+    ts.pWaitSemaphoreValues = waitVals;
+    ts.signalSemaphoreValueCount = 2;
+    ts.pSignalSemaphoreValues = sigVals;
+    VkPipelineStageFlags waitStages[2] = {VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT};
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     si.pNext = &ts;
-    si.waitSemaphoreCount = 1;
-    si.pWaitSemaphores = &nr->timeline;
-    si.pWaitDstStageMask = &stage;
+    si.waitSemaphoreCount = nr->appliedJob > 0 ? 2u : 1u;
+    si.pWaitSemaphores = waitSems;
+    si.pWaitDstStageMask = waitStages;
     si.commandBufferCount = 1;
     si.pCommandBuffers = &cmd;
-    si.signalSemaphoreCount = 1;
-    si.pSignalSemaphores = &nr->timeline;
+    si.signalSemaphoreCount = 2;
+    si.pSignalSemaphores = sigSems;
     if (vkQueueSubmit(nr->ctx.queue, 1, &si, fence) != VK_SUCCESS) {
         if (SUCCEEDED(nr->queue->Signal(nr->fence, done)))
             nr->queue->Wait(nr->fence, done);
         fail_nr(nr, "vkQueueSubmit failed");
         return 0;
+    }
+    if (launch) {
+        uint64_t js = nr->jobValue % 2;
+        VkFence jfence = nr->jobFences[js];
+        VkResult jw = vkWaitForFences(nr->ctx.device, 1, &jfence, VK_TRUE, 2000000000ull);
+        if (jw != VK_SUCCESS) {
+            fail_nr(nr, "a previous network job never completed");
+            return 0;
+        }
+        vkResetFences(nr->ctx.device, 1, &jfence);
+        VkCommandBuffer jcmd = nr->jobCmds[js];
+        if (vkResetCommandBuffer(jcmd, 0) != VK_SUCCESS) {
+            fail_nr(nr, "could not reset a job command buffer");
+            return 0;
+        }
+        VkCommandBufferBeginInfo jbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        jbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        if (vkBeginCommandBuffer(jcmd, &jbi) != VK_SUCCESS) {
+            fail_nr(nr, "could not begin a job command buffer");
+            return 0;
+        }
+        try {
+            mem_barrier(jcmd);
+            record_job_engine(nr, jcmd, p, hasHistory, frame);
+        } catch (const std::exception& e) {
+            fail_nr(nr, e.what());
+            return 0;
+        } catch (...) {
+            fail_nr(nr, "job record failed");
+            return 0;
+        }
+        if (vkEndCommandBuffer(jcmd) != VK_SUCCESS) {
+            fail_nr(nr, "could not close the job command buffer");
+            return 0;
+        }
+        uint64_t jobSig = ++nr->jobValue;
+        VkTimelineSemaphoreSubmitInfo jts{VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
+        jts.waitSemaphoreValueCount = 1;
+        jts.pWaitSemaphoreValues = &q0Sig;
+        jts.signalSemaphoreValueCount = 1;
+        jts.pSignalSemaphoreValues = &jobSig;
+        VkPipelineStageFlags jstage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+        VkSubmitInfo jsi{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        jsi.pNext = &jts;
+        jsi.waitSemaphoreCount = 1;
+        jsi.pWaitSemaphores = &nr->q0Timeline;
+        jsi.pWaitDstStageMask = &jstage;
+        jsi.commandBufferCount = 1;
+        jsi.pCommandBuffers = &jcmd;
+        jsi.signalSemaphoreCount = 1;
+        jsi.pSignalSemaphores = &nr->jobTimeline;
+        if (vkQueueSubmit(nr->ctx.queue2, 1, &jsi, jfence) != VK_SUCCESS) {
+            fail_nr(nr, "vkQueueSubmit failed for a network job");
+            return 0;
+        }
+        nr->jobTarget = jobSig;
+        nr->jobInFlight = true;
+        nr->jobSlot = p;
+        nr->jobDiscard = false;
+        nr->jobLaunchFrame = t;
+        nr->lastLaunch = t;
+        nr->needReset = false;
     }
     if (FAILED(nr->queue->Wait(nr->fence, done))) {
         fail_nr(nr, "the D3D12 queue refused to wait for the network");
@@ -1296,8 +1730,11 @@ int acu_nr_run(AcuNr* nr, const AcuNrFrame* frame) {
     ++nr->frames;
     if (nr->frames % 600 == 0) {
         float ms = nr->runtime->average_gpu_ms();
-        char b[64]{};
-        std::snprintf(b, sizeof b, "runs=%llu avg GPU %.1f ms", (unsigned long long)nr->frames, double(ms));
+        char lat[32]{};
+        std::string latS = latency_text(nr->latSum, nr->latCount, lat, sizeof lat);
+        char b[128]{};
+        std::snprintf(b, sizeof b, "runs=%llu jobs=%llu avg GPU %.1f ms latencia %s", (unsigned long long)nr->frames,
+            (unsigned long long)nr->jobValue, double(ms), latS.c_str());
         append_log(nr->logPath, b);
     }
     return 1;

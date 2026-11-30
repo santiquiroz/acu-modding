@@ -38,7 +38,8 @@ typedef struct AcuNrConfig
     struct ID3D12Resource* colour; /* DXGI_FORMAT_R8G8B8A8_UNORM: rewritten in place (copied back after the network) */
     struct ID3D12Resource* depth;  /* DXGI_FORMAT_R32_FLOAT device depth: read */
     struct ID3D12Resource* motion; /* DXGI_FORMAT_R16G16_FLOAT, render pixels from current to previous position: read */
-    int32_t reuseEvery; /* 0 or 1: the network runs every frame; N >= 2: every Nth frame, the edit is carried by motion */
+    int32_t reuseEvery; /* 0 or 1: a network job starts as soon as the previous one finishes; N >= 2: at most
+       every Nth frame. Frames between apply the newest finished edit, moved by motion. */
     uint32_t networkWidth, networkHeight; /* 0, 0: the bridge picks (see pick_network_size) */
 } AcuNrConfig;
 

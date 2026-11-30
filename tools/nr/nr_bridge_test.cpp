@@ -369,6 +369,11 @@ int main(int argc, char** argv)
     WaitReady();
 
     RunFrame(1);
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    while (std::chrono::steady_clock::now() < deadline) {
+        UploadTexture(colour, input.data(), rowBytes);
+        RunFrame(0);
+    }
     UploadTexture(colour, input.data(), rowBytes);
     RunFrame(0);
     std::vector<uint8_t> out(px);

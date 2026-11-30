@@ -1,8 +1,7 @@
 diff --git a/linux/src/core/nrvk.hpp b/linux/src/core/nrvk.hpp
-index 5044515..7836804 100644
 --- a/linux/src/core/nrvk.hpp
 +++ b/linux/src/core/nrvk.hpp
-@@ -106,6 +106,10 @@ struct Context {
+@@ -106,6 +106,12 @@
      float timestamp_period{};
      std::string gpu_name, driver_name;
      bool device_local_host_visible = false;
@@ -10,10 +9,12 @@ index 5044515..7836804 100644
 +    bool timeline_semaphore = false;
 +    bool want_luid = false;
 +    uint8_t luid[VK_LUID_SIZE]{};
++    bool async_compute = false;
++    VkQueue queue2{};
      // A queue borrowed from a host API (vkd3d-proton, DXVK) is externally
      // synchronised by that API's own lock. When set, the lock is taken around
      // each submit and nothing else, so a build that spends seconds compiling
-@@ -137,9 +141,16 @@ struct Context {
+@@ -137,9 +143,16 @@
          for (uint32_t i = 0; i < count; ++i) {
              VkPhysicalDeviceProperties p;
              vkGetPhysicalDeviceProperties(devices[i], &p);
@@ -33,7 +34,7 @@ index 5044515..7836804 100644
              if (!want) continue;
              if (physical) throw std::runtime_error("more than one candidate GPU; set NR_GPU");
              physical = devices[i];
-@@ -184,6 +195,7 @@ struct Context {
+@@ -184,6 +197,7 @@
          f12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
          f12.storageBuffer8BitAccess = VK_TRUE; f12.shaderFloat16 = VK_TRUE;
          f12.shaderInt8 = VK_TRUE; f12.vulkanMemoryModel = VK_TRUE;
@@ -41,7 +42,39 @@ index 5044515..7836804 100644
          f13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
          f13.subgroupSizeControl = VK_TRUE;
          // Core in 1.3 and still an opt-in feature: without it
-@@ -269,6 +281,7 @@ struct Context {
+@@ -213,13 +227,26 @@
+         std::vector<VkQueueFamilyProperties> queues(qcount);
+         vkGetPhysicalDeviceQueueFamilyProperties(physical, &qcount, queues.data());
+         family = qcount;
+-        for (uint32_t i = 0; i < qcount; ++i)
+-            if (queues[i].queueFlags & VK_QUEUE_COMPUTE_BIT) { family = i; break; }
+-        if (family == qcount) throw std::runtime_error("no compute queue family");
++        if (async_compute) {
++            for (uint32_t i = 0; i < qcount; ++i)
++                if ((queues[i].queueFlags & VK_QUEUE_COMPUTE_BIT) &&
++                    !(queues[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) && queues[i].queueCount >= 2) {
++                    family = i;
++                    break;
++                }
++            if (family == qcount)
++                throw std::runtime_error("no compute-only queue family with two queues");
++        } else {
++            for (uint32_t i = 0; i < qcount; ++i)
++                if (queues[i].queueFlags & VK_QUEUE_COMPUTE_BIT) { family = i; break; }
++            if (family == qcount) throw std::runtime_error("no compute queue family");
++        }
+ 
+-        float priority = 1.0f;
++        float priorities[2] = {1.0f, 1.0f};
+         VkDeviceQueueCreateInfo qi{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+-        qi.queueFamilyIndex = family; qi.queueCount = 1; qi.pQueuePriorities = &priority;
++        qi.queueFamilyIndex = family;
++        qi.queueCount = async_compute ? 2u : 1u;
++        qi.pQueuePriorities = priorities;
+         // Shared-memory blocks (GL_EXT_shared_memory_block) let a kernel
+         // alias two LDS arrays whose lifetimes do not overlap; the C=256 fused
+         // upsample body uses it to fit two workgroups a CU. Enabled when the
+@@ -269,6 +296,7 @@
                  pipeline_robustness = true;
              }
          }
@@ -49,3 +82,12 @@ index 5044515..7836804 100644
          di.enabledExtensionCount = uint32_t(ext_list.size()); di.ppEnabledExtensionNames = ext_list.data();
  #if NR_INT4
          // int4 mixed: pipeline binaries for the int4 pipelines (Kernel::create rewrites their WMMA opcode in a
+@@ -297,6 +325,8 @@
+ #endif
+         NRVK_CHECK(vkCreateDevice(physical, &di, nullptr, &device));
+         vkGetDeviceQueue(device, family, 0, &queue);
++        if (async_compute)
++            vkGetDeviceQueue(device, family, 1, &queue2);
+         vkGetPhysicalDeviceMemoryProperties(physical, &mem);
+     }
+ 

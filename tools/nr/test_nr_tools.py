@@ -186,6 +186,9 @@ def test_needs_host_patch():
     ) is True
     assert build_nr_bridge.needs_host_patch(
         "struct Context {\n    bool want_luid = false;\n};"
+    ) is True
+    assert build_nr_bridge.needs_host_patch(
+        "struct Context {\n    bool want_luid = false;\n    bool async_compute = false;\n};"
     ) is False
 
 

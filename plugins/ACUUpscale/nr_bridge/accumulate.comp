@@ -1,0 +1,20 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(binding = 0) uniform sampler2D accPrev;
+layout(binding = 1) uniform sampler2D motion;
+layout(rg32f, binding = 2) uniform image2D accNext;
+layout(push_constant) uniform Push {
+    uvec2 netSize;
+    vec2 invNetSize;
+    vec2 motionScale;
+} pc;
+void main() {
+    uvec2 p = gl_GlobalInvocationID.xy;
+    if (p.x >= pc.netSize.x || p.y >= pc.netSize.y)
+        return;
+    vec2 uv = (vec2(p) + 0.5) * pc.invNetSize;
+    vec2 m = texture(motion, uv).rg * pc.motionScale;
+    vec2 prev = uv + m;
+    vec2 acc = m + texture(accPrev, prev).rg;
+    imageStore(accNext, ivec2(p), vec4(acc, 0.0, 1.0));
+}

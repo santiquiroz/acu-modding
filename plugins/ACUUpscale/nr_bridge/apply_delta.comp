@@ -3,16 +3,21 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 layout(rgba8, binding = 0) uniform image2D colour;
 layout(binding = 1) uniform sampler2D netOut;
 layout(binding = 2) uniform sampler2D netIn;
+layout(binding = 3) uniform sampler2D acc;
 layout(push_constant) uniform Push {
     uvec2 size;
     vec2 invSize;
+    float strength;
 } pc;
 void main() {
     uvec2 p = gl_GlobalInvocationID.xy;
     if (p.x >= pc.size.x || p.y >= pc.size.y)
         return;
     vec2 uv = (vec2(p) + 0.5) * pc.invSize;
+    vec2 luv = uv + texture(acc, uv).rg;
+    if (luv.x < 0.0 || luv.x > 1.0 || luv.y < 0.0 || luv.y > 1.0)
+        return;
     vec4 c = imageLoad(colour, ivec2(p));
-    c.rgb = clamp(c.rgb + texture(netOut, uv).rgb - texture(netIn, uv).rgb, 0.0, 1.0);
+    c.rgb = clamp(c.rgb + pc.strength * (texture(netOut, luv).rgb - texture(netIn, luv).rgb), 0.0, 1.0);
     imageStore(colour, ivec2(p), c);
 }

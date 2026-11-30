@@ -1,0 +1,55 @@
+# Plan: a distilled NR network for ACUUpscale
+
+## Why
+
+The NR filter costs about 1.4 ms fixed per frame plus about 4.8 ms of GPU per network job (the 310.8 "ht" network,
+71 blocks / 152 layers, at 960x540). NVIDIA ships a lighter network in 310.9.16 ("small": 31 blocks, 76 layers, same
+layer families and widths), about 40 % faster in DLSSNR-RDNA3's own measurements, and the runtime already runs it
+(`RuntimeConfig::network`, default = small when `dlssnr-amd/dlssnr-small.bin` exists). Its weights are not available
+here: the only source is an unofficial redistribution of NVIDIA's DLL, which this project does not download.
+
+So we train our own weights for the small shape, distilled from the ht network we already run.
+
+## What
+
+- Student: the small plan (`dlssnr-pytorch` `network="small"`, runtime `descriptor-small.json`), every layer
+  initialised from the ht layer of the same kind and width (`SMALL_FROM_HT` below).
+- Teacher: the ht network in `dlssnr-pytorch` with the reference arithmetic (`DLSSNR_TRITON=0`, `DLSSNR_COMPILE=0`).
+- Training: quantisation-aware. Master weights are float32 parameters per weight region; the forward reads them
+  rounded to their stored type (e4m3 / f16 / f32) with a straight-through gradient. Every non-differentiable exact
+  step of the reference arithmetic (e4m3 / f16 rounding, the exponent-field exp, the f16 norm sums) keeps its exact
+  forward value and takes the gradient of a smooth surrogate: `smooth + (exact - smooth).detach()`.
+- Loss: L1 between student and teacher output (float, before the 8-bit rounding), at 960x540, the size the game runs.
+- Export: parameters -> region bytes -> NVIDIA record payloads -> DLSSNRW1 -> the upstream unpackers with
+  `descriptor-small.json` -> `pack_model.py` with `model-files-small.txt` -> `dlssnr-small.bin` (NRMODEL1).
+- Data: 960x540 ACU frames. Dev set: the deduplicated old screenshots (`%LOCALAPPDATA%\acu-modding\nr\train\frames-old`,
+  432 frames, mostly one spot). Real set: frames captured in game with the existing frame dump
+  (`ACUUpscale-dumpframe.txt`) while the camera pans and the character moves, only when the PC is idle.
+- Weights and data stay under `%LOCALAPPDATA%\acu-modding\nr\` and are never committed.
+
+## Mapping (small block <- ht block), checked by layer names against both descriptors
+
+| small | ht | | small | ht |
+|---|---|---|---|---|
+| 0 pre | 0 | | 19 dec input | 39 |
+| 1-2 C32 inpview, ds | 1, 4 | | 20 split dec | 41 (same names; 40 is unshifted) |
+| 3-4 C64 | 5, 8 | | 21 split dec outview | 47 |
+| 5-6 C128 | 9, 14 | | 22-23 C256 upsample, outview | 48, 55 |
+| 7-8 C256 | 15, 22 | | 24-25 C128 | 56, 61 |
+| 9 split enc | 23 | | 26-27 C64 | 62, 65 |
+| 10 split pool | 30 | | 28-29 C32 | 66, 69 |
+| 11-18 ViT | 31-38 | | 30 post (+ blend_scale) | 70 |
+
+Small 22, 26 and 28 are `upsample_shifted` while ht 48, 62 and 66 are unshifted upsample: same weight layout, the
+window grid differs; training absorbs it.
+
+## Phases and gates
+
+0. Spike: the small network initialised from ht, packed and run by the bridge harness at 960x540.
+   Gate: network GPU time at least 30 % below ht, and byte-identical output across runs. Otherwise stop.
+1. Tooling: payload codec (round trip byte-exact on every ht record), trainable network (forward bit-exact with
+   the reference, finite non-zero gradients), export (`dlssnr-small.bin` from parameters).
+2. Train on the dev set; held-out PSNR of student vs teacher.
+3. Capture real frames in game; retrain.
+4. Deploy when the student is close enough to the teacher (target: 40 dB or more against the teacher on held-out
+   game frames, no visible artefacts) and measure in game.

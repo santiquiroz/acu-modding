@@ -13,6 +13,8 @@ import build_rdna3_win
 import check_rdna3_win
 import dlssnrw1_to_inventory
 import install_nr
+import nr_pack
+import small_from_ht
 import survey_llpc
 
 
@@ -138,15 +140,12 @@ def test_rdna3_defines():
 
 
 def _build_dlssnrw1(records):
-    index = b""
-    off = 0
-    for name, payload in records:
-        enc = name.encode("ascii")
-        index += bytes([len(enc)]) + enc + struct.pack("<QQ", off, len(payload))
-        off += len(payload)
-    data_start = 16 + len(index)
-    header = b"DLSSNRW1" + struct.pack("<II", len(records), data_start)
-    return header + index + b"".join(p for _, p in records), data_start
+    with tempfile.TemporaryDirectory() as td:
+        p = Path(td) / "t.dlssnrw1"
+        nr_pack.write_dlssnrw1(records, p)
+        data = p.read_bytes()
+    _, data_start, _ = dlssnrw1_to_inventory.read_index(data)
+    return data, data_start
 
 
 def test_dlssnrw1():
@@ -161,7 +160,15 @@ def test_dlssnrw1():
         ("block0.a", b"\x01\x02\x03"),
         ("block1.b", b"\x04\x05"),
     ]
-    bad, _ = _build_dlssnrw1([("../x", b"\x00")])
+    try:
+        _build_dlssnrw1([("../x", b"\x00")])
+    except ValueError:
+        pass
+    else:
+        assert False, "expected ValueError for unsafe record name"
+    # The writer refuses unsafe names, so build the bad blob by hand.
+    bad_index = bytes([4]) + b"../x" + struct.pack("<QQ", 0, 1)
+    bad = b"DLSSNRW1" + struct.pack("<II", 1, 16 + len(bad_index)) + bad_index + b"\x00"
     try:
         list(dlssnrw1_to_inventory.record_payloads(bad))
     except ValueError:
@@ -231,6 +238,96 @@ def test_install_nr():
             assert False, "expected SystemExit(1) for missing weights"
 
 
+def test_write_dlssnrw1():
+    records = [("block0.a", b"\x01\x02\x03"), ("block1.b", b"\x04\x05")]
+    with tempfile.TemporaryDirectory() as td:
+        p = Path(td) / "t.dlssnrw1"
+        nr_pack.write_dlssnrw1(records, p)
+        data = p.read_bytes()
+    entries, data_start, index_end = dlssnrw1_to_inventory.read_index(data)
+    assert entries == [("block0.a", 0, 3), ("block1.b", 3, 2)]
+    assert data_start == index_end
+    assert list(dlssnrw1_to_inventory.record_payloads(data)) == records
+    with tempfile.TemporaryDirectory() as td:
+        p = Path(td) / "t.dlssnrw1"
+        try:
+            nr_pack.write_dlssnrw1([("a", b"\x00"), ("a", b"\x01")], p)
+        except ValueError:
+            pass
+        else:
+            assert False, "expected ValueError for duplicate names"
+        try:
+            nr_pack.write_dlssnrw1([("../x", b"\x00")], p)
+        except ValueError:
+            pass
+        else:
+            assert False, "expected ValueError for unsafe names"
+
+
+def _ht_small_descriptors(small_name="layer", ht_name="layer"):
+    ht = {"blocks": [{"index": i, "layers": [{"name": ht_name}]} for i in range(71)]}
+    small = {
+        "blocks": [
+            {"index": s, "layers": [{"name": small_name}]}
+            for s in sorted(small_from_ht.SMALL_FROM_HT)
+        ]
+    }
+    return ht, small
+
+
+def test_small_records():
+    ht_desc, small_desc = _ht_small_descriptors()
+    ht = {f"block{i}.layer0.layer": b"ht%d" % i for i in range(71)}
+    ht["block70.layer0.blend_scale"] = b"blend"
+    records = small_from_ht.small_records(ht, ht_desc, small_desc)
+    assert [n for n, _ in records[:-1]] == [
+        f"block{s}.layer0.layer" for s in sorted(small_from_ht.SMALL_FROM_HT)
+    ]
+    for name, payload in records[:-1]:
+        s = int(name.split(".")[0][len("block"):])
+        assert payload == b"ht%d" % small_from_ht.SMALL_FROM_HT[s]
+    assert records[-1] == ("block30.layer0.blend_scale", b"blend")
+    ht_shifted, small_shifted = _ht_small_descriptors("upsample_shifted", "upsample")
+    assert small_from_ht.small_records(ht, ht_shifted, small_shifted) == records
+    ht_shifted2, small_plain = _ht_small_descriptors("upsample", "upsample_shifted")
+    assert small_from_ht.small_records(ht, ht_shifted2, small_plain) == records
+    _, small_other = _ht_small_descriptors("other", "layer")
+    try:
+        small_from_ht.small_records(ht, ht_desc, small_other)
+    except ValueError:
+        pass
+    else:
+        assert False, "expected ValueError for layer name mismatch"
+    _, small_two = _ht_small_descriptors()
+    small_two["blocks"][0]["layers"].append({"name": "layer"})
+    try:
+        small_from_ht.small_records(ht, ht_desc, small_two)
+    except ValueError:
+        pass
+    else:
+        assert False, "expected ValueError for layer count mismatch"
+
+
+def test_dump_to_frame():
+    import numpy as np
+
+    import dump_to_frame
+
+    rgb = np.array(
+        [
+            [[0, 0, 0], [100, 0, 0], [200, 0, 0], [255, 0, 0]],
+            [[0, 100, 0], [100, 100, 0], [200, 100, 0], [255, 100, 0]],
+        ],
+        dtype=np.uint8,
+    )
+    out = dump_to_frame.resample_bilinear(rgb, 2, 1)
+    assert out.shape == (1, 2, 3)
+    assert out[0, 0].tolist() == [50, 50, 0]
+    assert out[0, 1].tolist() == [228, 50, 0]
+    const = np.full((3, 5, 3), 200, dtype=np.uint8)
+    assert (dump_to_frame.resample_bilinear(const, 4, 2) == 200).all()
+
+
 if __name__ == "__main__":
     test_strip_orphan_loop_attributes()
     test_drops()
@@ -243,4 +340,7 @@ if __name__ == "__main__":
     test_dlssnrw1()
     test_needs_host_patch()
     test_install_nr()
+    test_write_dlssnrw1()
+    test_small_records()
+    test_dump_to_frame()
     print("OK")

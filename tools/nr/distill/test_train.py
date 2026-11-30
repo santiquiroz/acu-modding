@@ -1,0 +1,221 @@
+"""Tests for segments.py, run_range and the train/export round trip. Plain asserts, prints OK. Synthetic weights, 320x320 frames, CPU only."""
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+import numpy as np
+import torch
+
+from tools.nr.distill import payload_codec, segments, trainable
+from tools.nr.small_from_ht import SMALL_FROM_HT
+from dlssnr import extract
+from dlssnr import io as dlssnr_io
+from dlssnr.model import NRNet
+from dlssnr.plan import build_plan
+
+WIDTH = HEIGHT = 320
+IDENTICAL = {"pre", "vit", "dec_in", "post"}
+
+
+def _e4m3_codes(generator, count, std):
+    values = torch.randn(count, generator=generator) * std
+    return values.to(torch.float8_e4m3fn).view(torch.uint8).numpy().copy()
+
+
+def _layout_for(spec):
+    split = {
+        "SplitFfwd": "CCSplitSwin16HFfwd",
+        "SplitFfwdProj": "CCSplitSwin16HFfwdProj",
+        "SplitProj": "CCSplitSwin16HFfwdProj",
+        "SplitProjPool": "CCSplitSwin16HFfwdProj",
+        "SplitQKVAttn": "CCSplitSwin16HQKVAttn",
+        "SplitFinalHead": "CCSplitSwin16HFinalHead",
+        "DecInputUpsample": "CCDecInputUpsample",
+    }
+    vit_kinds = {
+        "VitFfnExpand": "CCVit1DFfnExpand",
+        "VitFfnContract": "CCVit1DFfnContract",
+        "VitQKV": "CCVit1DQKV",
+        "VitProjection": "CCVit1DProjection",
+    }
+    if spec.kind == "PreBlock":
+        return extract._pre_block_layout()
+    if spec.kind == "PostBlock":
+        return extract._post_block_layout()
+    if spec.kind.startswith("Swin"):
+        return extract._swin_layout(spec.channels, spec.c_in, spec.c_out)
+    if spec.kind in split:
+        return extract._split_layouts()[split[spec.kind]]
+    if spec.kind in vit_kinds:
+        return extract._vit_layouts()[vit_kinds[spec.kind]]
+    if spec.kind == "VitAttention":
+        return None
+    raise AssertionError(f"unknown kind {spec.kind}")
+
+
+def _part_bytes(rng_np, rng_torch, part, spec_kind):
+    size = part.stop - part.start
+    if part.kind == "e4m3":
+        rows, cols = part.shape
+        return _e4m3_codes(rng_torch, rows * cols, (2.0 / (rows + cols)) ** 0.5)
+    if part.kind == "qkv3":
+        return _e4m3_codes(rng_torch, size, (2.0 / 2048) ** 0.5)
+    if part.name in ("scalars_b", "header") or (part.name == "tail" and spec_kind == "SplitQKVAttn"):
+        return rng_np.normal(0, 0.5, size // 4).astype(np.float32).view(np.uint8)
+    if part.name in ("tail", "scale"):
+        return rng_np.integers(0, 256, size).astype(np.uint8)
+    if part.name == "out_project":
+        std = 0.02
+    elif part.name == "attn_pos_bias":
+        std = 0.5
+    else:
+        std = 0.3
+    return rng_np.normal(0, std, size // 2).astype(np.float16).view(np.uint8)
+
+
+def _synthetic_records(network):
+    rng_np = np.random.default_rng(0)
+    rng_torch = torch.Generator().manual_seed(0)
+    records = []
+    for spec in build_plan(WIDTH, HEIGHT, network):
+        layout = _layout_for(spec)
+        if layout is None:
+            payload = rng_np.integers(0, 256, 2).astype(np.uint8)
+        else:
+            assert layout.size in extract.LAYOUTS, (spec.kind, layout.size)
+            payload = np.zeros(layout.size, dtype=np.uint8)
+            for part in layout.parts:
+                payload[part.start : part.stop] = _part_bytes(rng_np, rng_torch, part, spec.kind)
+        records.append((f"block{spec.block}.layer{spec.layer}.layer", payload.tobytes()))
+    return records
+
+
+def _synthetic_weights(network):
+    return payload_codec.unpack_payloads(_synthetic_records(network))
+
+
+def _frame():
+    return np.random.default_rng(1).integers(0, 256, (HEIGHT, WIDTH, 3)).astype(np.uint8)
+
+
+def _parts(value):
+    return value if isinstance(value, tuple) else (value,)
+
+
+def _assert_same(got, want, where):
+    ours, theirs = _parts(got), _parts(want)
+    assert len(ours) == len(theirs), where
+    for a, b in zip(ours, theirs):
+        assert torch.equal(a, b), where
+
+
+def _assert_same_shape(got, want, where):
+    ours, theirs = _parts(got), _parts(want)
+    assert len(ours) == len(theirs), where
+    for a, b in zip(ours, theirs):
+        assert a.shape == b.shape, (where, a.shape, b.shape)
+
+
+def test_segments_cover():
+    small = [block for seg in segments.SEGMENTS for block in seg.student_blocks]
+    assert small == list(range(31))
+    ht = [block for seg in segments.SEGMENTS for block in seg.teacher_blocks]
+    assert ht == list(range(71))
+
+
+def test_segments_match():
+    student_plan = build_plan(WIDTH, HEIGHT, "small")
+    teacher_plan = build_plan(WIDTH, HEIGHT, "ht")
+    net = NRNet(_synthetic_weights("small"), WIDTH, HEIGHT, network="small")
+    for seg in segments.SEGMENTS:
+        start, stop = segments.student_range(student_plan, seg)
+        for i in segments.seed_indices(net, start, stop) + [stop - 1]:
+            student_spec = student_plan[i]
+            teacher_spec = teacher_plan[segments.teacher_index(teacher_plan, student_spec)]
+            assert teacher_spec.kind == student_spec.kind, (seg.name, i)
+            assert (teacher_spec.channels, teacher_spec.c_in, teacher_spec.c_out) == (
+                student_spec.channels,
+                student_spec.c_in,
+                student_spec.c_out,
+            ), (seg.name, i)
+
+
+def test_run_range_split():
+    trainable.enable_training()
+    student = trainable.TrainableWeights(_synthetic_weights("small"))
+    net = trainable.build(student, WIDTH, HEIGHT, "small")
+    image = dlssnr_io.frame_to_tensor(_frame(), "cpu", "small")
+    controls = dlssnr_io.Controls()
+    with torch.no_grad():
+        expected = net.run(image, controls, capture=True)
+    carried: dict[int, object] = {}
+    count = len(net.plan)
+    for start, stop in [(0, count // 3), (count // 3, 2 * count // 3), (2 * count // 3, count)]:
+        trainable.run_range(net, carried, start, stop, image, controls, False)
+    assert set(carried) == set(expected) == set(range(count))
+    for i in range(count):
+        _assert_same(carried[i], expected[i], i)
+    whole = trainable.run_range(net, {}, 0, count, image, controls, False)
+    assert set(whole) == {count - 1}
+    _assert_same(whole[count - 1], expected[count - 1], count - 1)
+
+
+def test_teacher_forcing():
+    trainable.enable_training()
+    ht = dict(_synthetic_records("ht"))
+    teacher = NRNet(payload_codec.unpack_payloads(list(ht.items())), WIDTH, HEIGHT)
+    assert teacher.network == "ht"
+    student_plan = build_plan(WIDTH, HEIGHT, "small")
+    teacher_plan = build_plan(WIDTH, HEIGHT, "ht")
+    init = [
+        (f"block{spec.block}.layer{spec.layer}.layer",
+         ht[f"block{SMALL_FROM_HT[spec.block]}.layer{spec.layer}.layer"])
+        for spec in student_plan
+    ]
+    student = trainable.TrainableWeights(payload_codec.unpack_payloads(init))
+    net = trainable.build(student, WIDTH, HEIGHT, "small")
+    frame = _frame()
+    teacher_image = dlssnr_io.frame_to_tensor(frame, "cpu", "ht")
+    student_image = dlssnr_io.frame_to_tensor(frame, "cpu", "small")
+    assert torch.equal(teacher_image, student_image)
+    controls = dlssnr_io.Controls()
+    with torch.no_grad():
+        teacher_out = teacher.run(teacher_image, controls, capture=True)
+    for seg in segments.SEGMENTS:
+        start, stop = segments.student_range(student_plan, seg)
+        seeds = segments.seed_indices(net, start, stop)
+        seeded = {i: teacher_out[segments.teacher_index(teacher_plan, student_plan[i])] for i in seeds}
+        got = trainable.run_range(net, seeded, start, stop, student_image, controls, True)
+        want = teacher_out[segments.teacher_index(teacher_plan, student_plan[stop - 1])]
+        if seg.name in IDENTICAL:
+            _assert_same(got[stop - 1], want, seg.name)
+        else:
+            _assert_same_shape(got[stop - 1], want, seg.name)
+
+
+def test_export_roundtrip():
+    trainable.enable_training()
+    records = [(name, bytes(payload)) for name, payload in _synthetic_records("small")]
+    base = payload_codec.unpack_payloads(records)
+    student = trainable.TrainableWeights(base)
+    trainable.build(student, WIDTH, HEIGHT, "small")
+    assert len(student.params) > 0
+    repacked = payload_codec.pack_weights(student.export(), [(name, len(payload)) for name, payload in records])
+    assert [name for name, _ in repacked] == [name for name, _ in records]
+    for (name, data), (_, orig) in zip(repacked, records):
+        assert data == orig, name
+
+
+if __name__ == "__main__":
+    test_segments_cover()
+    print("segments_cover OK", flush=True)
+    test_segments_match()
+    print("segments_match OK", flush=True)
+    test_run_range_split()
+    print("run_range OK", flush=True)
+    test_teacher_forcing()
+    print("teacher_forcing OK", flush=True)
+    test_export_roundtrip()
+    print("export OK", flush=True)
+    print("OK")

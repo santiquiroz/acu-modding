@@ -375,17 +375,14 @@ def _layer_call(layer, kind: str, previous, skip, image: torch.Tensor):
     return (main, skip), lambda a, b: layer(a, b)
 
 
-def forward_float(net: NRNet, image: torch.Tensor, controls=None, checkpoint: bool = True) -> torch.Tensor:
-    """The float output ``[3, height, width]``: ``NRNet.run`` without clamping or rounding.
-
-    Same skip sources and per-kind argument passing as ``NRNet.run``,
-    including freeing tensors no longer needed; each layer call runs under
-    ``torch.utils.checkpoint`` unless ``checkpoint`` is off. ``image`` comes
-    from ``io.frame_to_tensor``.
-    """
-    outputs: dict[int, object] = {}
-    int4.reset()
-    for spec, layer in zip(net.plan, net.layers):
+def run_range(net: NRNet, outputs: dict[int, object], start: int, stop: int, image: torch.Tensor,
+              controls=None, checkpoint: bool = True) -> dict[int, object]:
+    """Run plan layers start..stop-1 as NRNet.run does, adding to outputs."""
+    if start == 0:
+        int4.reset()
+    full = start == 0 and stop >= len(net.plan)
+    for spec in net.plan[start:stop]:
+        layer = net.layers[spec.index]
         if hasattr(layer, "controls") and controls is not None:
             layer.controls = controls
         index = spec.index
@@ -399,6 +396,19 @@ def forward_float(net: NRNet, image: torch.Tensor, controls=None, checkpoint: bo
         else:
             args, follow = _layer_call(layer, spec.kind, previous, skip_value, image)
             outputs[index] = _checkpoint(follow, *args, use_reentrant=False) if checkpoint else follow(*args)
-        for kept in [j for j in outputs if net.last_use[j] <= index and j != index]:
-            del outputs[kept]
+        if full:
+            for kept in [j for j in outputs if net.last_use[j] <= index and j != index]:
+                del outputs[kept]
+    return outputs
+
+
+def forward_float(net: NRNet, image: torch.Tensor, controls=None, checkpoint: bool = True) -> torch.Tensor:
+    """The float output ``[3, height, width]``: ``NRNet.run`` without clamping or rounding.
+
+    Same skip sources and per-kind argument passing as ``NRNet.run``,
+    including freeing tensors no longer needed; each layer call runs under
+    ``torch.utils.checkpoint`` unless ``checkpoint`` is off. ``image`` comes
+    from ``io.frame_to_tensor``.
+    """
+    outputs = run_range(net, {}, 0, len(net.plan), image, controls, checkpoint)
     return _main(outputs[len(net.plan) - 1])[0, :, : net.height, : net.width]

@@ -6,4 +6,6 @@ void Tick();
 bool IsEnabled();
 void DrawMenu();
 bool Present12Requested();
+bool FrameGenerationRequested();
+bool HudlessRequested();
 }

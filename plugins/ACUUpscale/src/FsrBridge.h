@@ -1,9 +1,15 @@
 #pragma once
 
+#include <cstdint>
+#include <optional>
 #include <string>
 
 struct ID3D11DeviceContext;
 struct ID3D11Texture2D;
+struct ID3D12CommandQueue;
+struct ID3D12Device;
+struct ID3D12Resource;
+struct ffxFunctions;
 
 namespace FsrBridge
 {
@@ -29,6 +35,19 @@ struct Frame
     bool reset = false;
 };
 
+struct Shared
+{
+    ID3D12Device* device = nullptr;
+    ID3D12CommandQueue* queue = nullptr;
+    const ffxFunctions* fn = nullptr;  // functions of the already loaded loader
+    ID3D12Resource* depth = nullptr;   // render size, R32_FLOAT, COMMON between frames
+    ID3D12Resource* motion = nullptr;  // render size, R16G16_FLOAT, COMMON
+    ID3D12Resource* output = nullptr;  // output size, RGBA8, upscaled scene without UI, COMMON
+    Frame lastFrame;                   // parameters of the last good Evaluate
+    uint64_t evaluatedFrames = 0;      // +1 per good Evaluate
+};
+
 bool Evaluate(ID3D11DeviceContext* immediate, const Frame& frame);
+std::optional<Shared> SharedState();  // nullopt while uninitialized or failed
 std::string Status();
 }

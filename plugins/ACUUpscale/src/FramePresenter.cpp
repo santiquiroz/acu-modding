@@ -2,6 +2,8 @@
 
 #include "FramePresenter.h"
 
+#include "FrameGeneration.h"
+#include "FsrBridge.h"
 #include "PluginRuntime.h"
 #include "RealSwapchain.h"
 #include "UpscalePass.h"
@@ -17,6 +19,7 @@
 #include <mutex>
 #include <sstream>
 #include <thread>
+#include <utility>
 
 #pragma comment(lib, "d3d12.lib")
 
@@ -30,6 +33,8 @@ constexpr wchar_t kWindowClass[] = L"ACUUpscalePresenter";
 
 std::atomic<bool> g_armed{false};
 std::atomic<bool> g_failed{false};
+std::atomic<bool> g_framegen{false};
+std::atomic<int> g_inPresent{0};
 std::mutex g_statusMutex;
 std::string g_failReason;
 UINT g_statusWidth = 0;
@@ -66,6 +71,34 @@ DXGI_FORMAT g_texFormat = DXGI_FORMAT_UNKNOWN;
 
 uint64_t g_presented = 0;
 double g_windowMs = 0.0;
+uint64_t g_windowPrepared = 0;
+std::chrono::steady_clock::time_point g_windowStart = std::chrono::steady_clock::now();
+UINT g_lastPresentCount = 0;
+uint64_t g_frameId = 0;
+uint64_t g_lastEvaluated = 0;
+ComPtr<ID3D12Resource> g_fgDepth;
+ComPtr<ID3D12Resource> g_fgMotion;
+ComPtr<ID3D12Resource> g_fgOutput;
+
+struct PresentScope
+{
+    PresentScope()
+    {
+        ++g_inPresent;
+    }
+    ~PresentScope()
+    {
+        --g_inPresent;
+    }
+};
+
+void DrainPresent()
+{
+    for (int waited = 0; g_inPresent.load() > 0 && waited < 2000; ++waited)
+    {
+        Sleep(1);
+    }
+}
 
 DXGI_FORMAT RemoveSrgb(DXGI_FORMAT format)
 {
@@ -150,8 +183,9 @@ void ChildThread(HWND parent, int width, int height)
     klass.hInstance = instance;
     klass.lpszClassName = kWindowClass;
     RegisterClassExW(&klass);
-    const HWND hwnd = CreateWindowExW(WS_EX_NOPARENTNOTIFY, kWindowClass, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
-        0, 0, width, height, parent, nullptr, instance, nullptr);
+    // Disabled: HTTRANSPARENT only works between same-thread windows and this one lives on its own thread.
+    const HWND hwnd = CreateWindowExW(WS_EX_NOPARENTNOTIFY, kWindowClass, L"",
+        WS_CHILD | WS_VISIBLE | WS_DISABLED | WS_CLIPSIBLINGS, 0, 0, width, height, parent, nullptr, instance, nullptr);
     if (hwnd)
     {
         g_child.store(hwnd);
@@ -208,7 +242,7 @@ void WaitForGpu(UINT64 value)
     }
 }
 
-bool EnsureD3D12(std::string& reason)
+bool EnsureD3D12(const FsrBridge::Shared& shared, std::string& reason)
 {
     if (g_device12)
     {
@@ -228,24 +262,8 @@ bool EnsureD3D12(std::string& reason)
         reason = "ID3D11Device5 or ID3D11DeviceContext4 unavailable";
         return false;
     }
-    ComPtr<IDXGIDevice> dxgiDevice;
-    ComPtr<IDXGIAdapter> adapter;
-    if (FAILED(device.As(&dxgiDevice)) || FAILED(dxgiDevice->GetAdapter(&adapter)))
-    {
-        reason = "no DXGI adapter";
-        return false;
-    }
-    if (FAILED(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&g_device12))))
-    {
-        reason = "D3D12CreateDevice failed";
-        return false;
-    }
-    const D3D12_COMMAND_QUEUE_DESC queueDesc{D3D12_COMMAND_LIST_TYPE_DIRECT};
-    if (FAILED(g_device12->CreateCommandQueue(&queueDesc, IID_PPV_ARGS(&g_queue))))
-    {
-        reason = "CreateCommandQueue failed";
-        return false;
-    }
+    g_device12 = shared.device;
+    g_queue = shared.queue;
     for (auto& allocator : g_allocators)
     {
         if (FAILED(g_device12->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator))))
@@ -287,7 +305,8 @@ bool EnsureD3D12(std::string& reason)
     return true;
 }
 
-bool EnsureSwapchain(UINT width, UINT height, DXGI_FORMAT format, std::string& reason)
+bool EnsureSwapchain(const FsrBridge::Shared& shared, UINT width, UINT height, DXGI_FORMAT format, bool framegen,
+    std::string& reason)
 {
     if (g_swapchain12)
     {
@@ -327,16 +346,34 @@ bool EnsureSwapchain(UINT width, UINT height, DXGI_FORMAT format, std::string& r
     desc.BufferCount = kBuffers;
     desc.Scaling = DXGI_SCALING_STRETCH;
     desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-    ComPtr<IDXGISwapChain1> swapchain1;
-    if (FAILED(factory->CreateSwapChainForHwnd(g_queue.Get(), child, &desc, nullptr, nullptr, &swapchain1)))
+    if (framegen)
     {
-        reason = "CreateSwapChainForHwnd failed";
-        return false;
+        IDXGISwapChain4* created = FrameGeneration::CreateSwapchain(shared, factory.Get(), child, desc);
+        if (!created)
+        {
+            reason = "frame generation swapchain failed: " + FrameGeneration::Status();
+            return false;
+        }
+        if (FAILED(created->QueryInterface(IID_PPV_ARGS(&g_swapchain12))))
+        {
+            FrameGeneration::Destroy();
+            reason = "swapchain QI failed";
+            return false;
+        }
     }
-    if (FAILED(swapchain1.As(&g_swapchain12)))
+    else
     {
-        reason = "swapchain QI failed";
-        return false;
+        ComPtr<IDXGISwapChain1> swapchain1;
+        if (FAILED(factory->CreateSwapChainForHwnd(g_queue.Get(), child, &desc, nullptr, nullptr, &swapchain1)))
+        {
+            reason = "CreateSwapChainForHwnd failed";
+            return false;
+        }
+        if (FAILED(swapchain1.As(&g_swapchain12)))
+        {
+            reason = "swapchain QI failed";
+            return false;
+        }
     }
     g_factory = factory;
     g_swapWidth = width;
@@ -385,51 +422,72 @@ bool CreateSharedTexture(UINT width, UINT height, DXGI_FORMAT format)
     return true;
 }
 
-bool OnPresent(IDXGISwapChain* real, UINT /*sync*/, UINT /*flags*/)
+bool SyncSize(ID3D11Texture2D* backBuffer)
 {
-    ComPtr<ID3D11Texture2D> backBuffer;
-    if (FAILED(real->GetBuffer(0, IID_PPV_ARGS(&backBuffer))))
-    {
-        FailPresenter("GetBuffer failed");
-        return false;
-    }
     D3D11_TEXTURE2D_DESC backDesc{};
     backBuffer->GetDesc(&backDesc);
     const DXGI_FORMAT format = RemoveSrgb(backDesc.Format);
     const UINT width = backDesc.Width;
     const UINT height = backDesc.Height;
-    if (!g_shared11 || width != g_texWidth || height != g_texHeight || format != g_texFormat)
+    if (g_shared11 && width == g_texWidth && height == g_texHeight && format == g_texFormat)
     {
-        WaitForGpu(g_fenceValue);
-        if (width != g_swapWidth || height != g_swapHeight || format != g_swapFormat)
+        return true;
+    }
+    WaitForGpu(g_fenceValue);
+    if (width != g_swapWidth || height != g_swapHeight || format != g_swapFormat)
+    {
+        if (FAILED(g_swapchain12->ResizeBuffers(kBuffers, width, height, format, 0)))
         {
-            if (FAILED(g_swapchain12->ResizeBuffers(kBuffers, width, height, format, 0)))
-            {
-                FailPresenter("ResizeBuffers failed");
-                return false;
-            }
-            g_swapWidth = width;
-            g_swapHeight = height;
-            g_swapFormat = format;
-            if (const HWND child = g_child.load())
-            {
-                SetWindowPos(child, nullptr, 0, 0, static_cast<int>(width), static_cast<int>(height),
-                    SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE | SWP_NOZORDER);
-            }
-            SetStatusSize(width, height);
-        }
-        if (!CreateSharedTexture(width, height, format))
-        {
-            FailPresenter("shared texture failed");
+            FailPresenter("ResizeBuffers failed");
             return false;
         }
+        g_swapWidth = width;
+        g_swapHeight = height;
+        g_swapFormat = format;
+        if (const HWND child = g_child.load())
+        {
+            SetWindowPos(child, nullptr, 0, 0, static_cast<int>(width), static_cast<int>(height),
+                SWP_ASYNCWINDOWPOS | SWP_NOACTIVATE | SWP_NOZORDER);
+        }
+        SetStatusSize(width, height);
     }
-    const auto started = std::chrono::steady_clock::now();
-    g_context11->CopyResource(g_shared11.Get(), backBuffer.Get());
+    if (!CreateSharedTexture(width, height, format))
+    {
+        FailPresenter("shared texture failed");
+        return false;
+    }
+    return true;
+}
+
+void CopyToShared(ID3D11Texture2D* backBuffer)
+{
+    g_context11->CopyResource(g_shared11.Get(), backBuffer);
     g_context11->Signal(g_fence11.Get(), ++g_fenceValue);
     g_context11->Flush();
     g_queue->Wait(g_fence12.Get(), g_fenceValue);
-    const UINT slot = g_frameIndex % kBuffers;
+}
+
+// True when FSR evaluated a new frame since the last present. Runs before CopyToShared raises the fence,
+// so the drain below only covers earlier frames.
+bool ConsumeEvaluatedFrame(const FsrBridge::Shared& shared)
+{
+    if (shared.evaluatedFrames == g_lastEvaluated)
+    {
+        return false;
+    }
+    g_lastEvaluated = shared.evaluatedFrames;
+    if (shared.depth != g_fgDepth.Get() || shared.motion != g_fgMotion.Get() || shared.output != g_fgOutput.Get())
+    {
+        WaitForGpu(g_fenceValue);
+        g_fgDepth = shared.depth;
+        g_fgMotion = shared.motion;
+        g_fgOutput = shared.output;
+    }
+    return true;
+}
+
+ComPtr<ID3D12Resource> BeginFrame(UINT slot)
+{
     WaitForGpu(g_allocatorFence[slot]);
     g_allocators[slot]->Reset();
     g_list->Reset(g_allocators[slot].Get(), nullptr);
@@ -437,26 +495,49 @@ bool OnPresent(IDXGISwapChain* real, UINT /*sync*/, UINT /*flags*/)
     if (FAILED(g_swapchain12->GetBuffer(g_swapchain12->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&back12))))
     {
         FailPresenter("swapchain GetBuffer failed");
-        return false;
+        return nullptr;
     }
+    return back12;
+}
+
+void CopyToBackBuffer(ID3D12Resource* back12)
+{
     D3D12_RESOURCE_BARRIER enter{};
     enter.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    enter.Transition.pResource = back12.Get();
+    enter.Transition.pResource = back12;
     enter.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
     enter.Transition.StateBefore = D3D12_RESOURCE_STATE_PRESENT;
     enter.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
     g_list->ResourceBarrier(1, &enter);
-    g_list->CopyResource(back12.Get(), g_shared12.Get());
+    g_list->CopyResource(back12, g_shared12.Get());
     D3D12_RESOURCE_BARRIER leave = enter;
     leave.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
     leave.Transition.StateAfter = D3D12_RESOURCE_STATE_PRESENT;
     g_list->ResourceBarrier(1, &leave);
-    g_list->Close();
-    ID3D12CommandList* lists[] = {g_list.Get()};
-    g_queue->ExecuteCommandLists(1, lists);
-    g_queue->Signal(g_fence12.Get(), ++g_fenceValue);
-    g_allocatorFence[slot] = g_fenceValue;
-    ++g_frameIndex;
+}
+
+// PresentCount counts what reached the screen, so with frame generation it includes generated frames.
+std::string DisplayedRate(double seconds)
+{
+    DXGI_FRAME_STATISTICS stats{};
+    if (seconds <= 0.0 || FAILED(g_swapchain12->GetFrameStatistics(&stats)))
+    {
+        return ", displayed fps n/a";
+    }
+    const UINT previous = std::exchange(g_lastPresentCount, stats.PresentCount);
+    if (previous == 0)
+    {
+        return ", displayed fps (baseline)";
+    }
+    const UINT presents = stats.PresentCount - previous;
+    std::ostringstream text;
+    text.precision(1);
+    text << std::fixed << ", game fps " << kLogEveryFrames / seconds << ", displayed fps " << presents / seconds;
+    return text.str();
+}
+
+bool PresentAndMeasure(const std::chrono::steady_clock::time_point& started, bool prepared)
+{
     if (FAILED(g_swapchain12->Present(0, 0)))
     {
         FailPresenter("Present failed");
@@ -464,20 +545,97 @@ bool OnPresent(IDXGISwapChain* real, UINT /*sync*/, UINT /*flags*/)
     }
     ++g_presented;
     g_windowMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+    if (prepared)
+    {
+        ++g_windowPrepared;
+    }
     if (g_presented % kLogEveryFrames == 0)
     {
         std::ostringstream line;
         line.precision(3);
         line << "presenter: " << g_presented << " frames, avg copy+present ms " << std::fixed
              << g_windowMs / static_cast<double>(kLogEveryFrames);
+        if (g_framegen.load())
+        {
+            line << ", fg prepared " << g_windowPrepared << "/" << kLogEveryFrames;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        line << DisplayedRate(std::chrono::duration<double>(now - g_windowStart).count());
+        g_windowStart = now;
         Log(line.str());
         g_windowMs = 0.0;
+        g_windowPrepared = 0;
     }
     return true;
 }
 
+bool OnPresent(IDXGISwapChain* real, UINT /*sync*/, UINT /*flags*/)
+{
+    const PresentScope inPresent;
+    ComPtr<ID3D11Texture2D> backBuffer;
+    if (FAILED(real->GetBuffer(0, IID_PPV_ARGS(&backBuffer))))
+    {
+        FailPresenter("GetBuffer failed");
+        return false;
+    }
+    if (!SyncSize(backBuffer.Get()))
+    {
+        return false;
+    }
+    const auto started = std::chrono::steady_clock::now();
+    const std::optional<FsrBridge::Shared> shared = FsrBridge::SharedState();
+    const bool wantFg = g_framegen.load() && shared.has_value();
+    const bool wantPrepare = wantFg && ConsumeEvaluatedFrame(*shared);
+    const uint64_t frameId = ++g_frameId;
+    CopyToShared(backBuffer.Get());
+    const UINT slot = g_frameIndex % kBuffers;
+    const ComPtr<ID3D12Resource> back12 = BeginFrame(slot);
+    if (!back12)
+    {
+        return false;
+    }
+    CopyToBackBuffer(back12.Get());
+    const bool prepared = wantPrepare && FrameGeneration::Prepare(g_list.Get(), *shared, frameId);
+    g_list->Close();
+    ID3D12CommandList* lists[] = {g_list.Get()};
+    g_queue->ExecuteCommandLists(1, lists);
+    g_queue->Signal(g_fence12.Get(), ++g_fenceValue);
+    g_allocatorFence[slot] = g_fenceValue;
+    ++g_frameIndex;
+    g_context11->Wait(g_fence11.Get(), g_fenceValue);
+    if (wantFg)
+    {
+        FrameGeneration::Configure(frameId, prepared, UpscalePass::HudlessRequested());
+    }
+    return PresentAndMeasure(started, prepared);
+}
+
+void TeardownSwapchain()
+{
+    WaitForGpu(g_fenceValue);
+    if (g_framegen.load())
+    {
+        FrameGeneration::Destroy();
+    }
+    g_swapchain12.Reset();
+    g_swapWidth = 0;
+    g_swapHeight = 0;
+    g_swapFormat = DXGI_FORMAT_UNKNOWN;
+    g_fgDepth.Reset();
+    g_fgMotion.Reset();
+    g_fgOutput.Reset();
+    g_lastPresentCount = 0;
+    g_framegen.store(false);
+}
+
 bool Arm()
 {
+    const bool framegen = UpscalePass::FrameGenerationRequested();
+    const std::optional<FsrBridge::Shared> shared = FsrBridge::SharedState();
+    if (!shared)
+    {
+        return false;
+    }
     IDXGISwapChain* outer = GameSwapchain();
     if (!outer)
     {
@@ -507,13 +665,13 @@ bool Arm()
         return false;
     }
     std::string reason;
-    if (!EnsureD3D12(reason))
+    if (!EnsureD3D12(*shared, reason))
     {
         FailPresenter(reason);
         return false;
     }
     const DXGI_FORMAT format = RemoveSrgb(desc.BufferDesc.Format);
-    if (!EnsureSwapchain(desc.BufferDesc.Width, desc.BufferDesc.Height, format, reason))
+    if (!EnsureSwapchain(*shared, desc.BufferDesc.Width, desc.BufferDesc.Height, format, framegen, reason))
     {
         FailPresenter(reason);
         return false;
@@ -524,9 +682,10 @@ bool Arm()
     }
     RealSwapchain::SetPresentHandler(&OnPresent);
     g_armed.store(true);
+    g_framegen.store(framegen);
     SetStatusSize(desc.BufferDesc.Width, desc.BufferDesc.Height);
     Log("presenter on " + std::to_string(desc.BufferDesc.Width) + "x" + std::to_string(desc.BufferDesc.Height)
-        + " format " + std::to_string(format));
+        + " format " + std::to_string(format) + (framegen ? " (frame generation)" : ""));
     return true;
 }
 }
@@ -546,10 +705,23 @@ void Tick()
             }
             Log("presenter off (token off)");
         }
+        if (g_swapchain12)
+        {
+            DrainPresent();
+            TeardownSwapchain();
+        }
         g_failed.store(false);
         std::lock_guard lock(g_statusMutex);
         g_failReason.clear();
         return;
+    }
+    if (g_armed.load() && g_framegen.load() != UpscalePass::FrameGenerationRequested())
+    {
+        RealSwapchain::SetPresentHandler(nullptr);
+        DrainPresent();
+        TeardownSwapchain();
+        g_armed.store(false);
+        Log("presenter off (mode changed)");
     }
     if (g_armed.load() || g_failed.load())
     {
@@ -567,7 +739,12 @@ std::string Status()
     }
     if (g_armed.load())
     {
-        return "presenter on " + std::to_string(g_statusWidth) + "x" + std::to_string(g_statusHeight);
+        std::string status = "presenter on " + std::to_string(g_statusWidth) + "x" + std::to_string(g_statusHeight);
+        if (g_framegen.load())
+        {
+            status += " (frame generation, provider " + FrameGeneration::Status() + ")";
+        }
+        return status;
     }
     return "presenter off";
 }

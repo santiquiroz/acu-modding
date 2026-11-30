@@ -99,16 +99,51 @@ Trampas encontradas: una ventana sin bordes más grande que la resolución del j
 escena a 2560x1440) hacía que nada coincidiera con el swapchain; el tamaño de escena sale ahora del
 target HDR que se dibuja con depth (`SceneSize`).
 
-Pendiente: jitter real (fase 3) y resolución interna (fase 4); frame generation (ver abajo).
+Pendiente: resolución interna (fase 4). Jitter real y frame generation: ver abajo.
+
+## Jitter real: dónde leen la cámara los shaders (fase 3)
+
+El jitter por viewport mueve también pasadas que no son de la cámara y rompe la luz diferida. `MatrixHunt`
+(`ACUUpscale-hunt.txt`, `acu-upscale-test.ps1 -Hunt`) fotografía los constant buffers del VS del G-buffer y
+del PS de la luz. Resultado (matrices guardadas por filas, `clip = M · v`):
+
+| CB | Slot | Contenido |
+|---|---|---|
+| 608 bytes | 2 (VS y PS) | cámara del cuadro: P con Z invertido en el float 40, VP en 56, VP relativa a la cámara en 72, invP en 92, invVP en 108; además posición, view, invView y tamaño de pantalla |
+| 208 bytes | 4 (VS y PS) | VP en el float 0, world (identidad) en 16 |
+| 128 bytes | 12 (PS de la luz) | mundo → píxel (1280·VP + desplazamiento) |
+
+Las filas 0, 1 y 3 de esa VP son las de la VP del motor (`RenderValuesHolder`); la fila 2 es
+`ε·fila3 + (0, 0, 0, near)`: Z invertido con near 0.1, mientras el motor guarda P estándar. Por eso la sonda
+de cuadro no encontraba la VP de render. El jitter va en esas matrices (`docs/contract-cb-jitter.md`):
+`fila0 += jx·fila3`, `fila1 += jy·fila3` en P y en las VP, y la corrección inversa en invP e invVP, para que la
+reconstrucción de posición de la luz quede alineada con el G-buffer.
 
 ## Frame generation
 
-FSR frame generation (FidelityFX) es solo D3D12/Vulkan y trabaja reemplazando el swapchain: en un juego
-D3D11 habría que interceptar la creación del swapchain, presentar desde un swapchain D3D12 propio con un
-back buffer falso para el juego, y pasar cada cuadro (con y sin UI), depth y vectores al lado D3D12,
-sin romper ReShade ni el overlay de ACUFixes, que enganchan el `Present` de D3D11. Es otro proyecto.
-Hoy la vía que funciona en D3D11 es AFMF 2 del driver de AMD (Adrenalin → Juegos → ACU → AMD Fluid
-Motion Frames), sin código; necesita ~60 fps de base, que FSR como AA nativo deja.
+FSR frame generation (FidelityFX) es solo D3D12/Vulkan y trabaja reemplazando el swapchain. En ACU se hace
+sin interceptar la creación del swapchain del juego (`docs/contract-framegen.md`):
+- S1 (`RealSwapchain`): el `Present` que llama ACUFixes es el del proxy de ReShade; el swapchain real de
+  `System32\dxgi.dll` está dentro del proxy (2560x1440, formato 28, efecto DISCARD, 1 buffer, ventana). Se
+  engancha su `Present`: ahí el back buffer ya tiene escena, UI, efectos de ReShade y overlay de ACUFixes.
+- S2 (`FramePresenter`, token `present12`): una ventana hija del juego, deshabilitada para que el mouse pase al
+  padre, recibe un swapchain D3D12 de la fábrica de System32 (ReShade no lo envuelve). Cada Present copia el back
+  buffer a una textura compartida y lo presenta ahí; el juego no presenta. Medido: FSR on 51 fps, FSR on +
+  present12 43 fps.
+- S3-S4 (tokens `framegen`, `hudless`): el swapchain pasa a ser el de frame generation de FidelityFX sobre el
+  device D3D12 de `FsrBridge`, donde ya están depth, vectores y la escena escalada sin UI. En cada Present,
+  si FSR evaluó un cuadro nuevo, `Prepare` (V2) va en la misma lista que la copia al back buffer y después
+  `Configure` habilita la generación de ese cuadro (con `HUDLessColor` = salida de FSR si se pidió `hudless`).
+  Medido (2560x1440 nativo, proveedor FG 3.1.6, Prepare en 600 de 600 cuadros): el juego baja de 47 a 40 fps
+  y el swapchain presenta 80 por segundo (`PresentCount` de DXGI, 2,0x). El monitor del juego va a 75 Hz,
+  así que lo visible topa en 75. Imagen y UI correctas, sin basura en los bordes de la UI con `hudless`.
+
+Costo por etapa en la misma escena: FSR off 69 fps, FSR on 51-53, + presentador 47, + frame generation 40
+(80 presentados). El presentador cuesta la copia y el Present extra en el hilo del juego (~8 ms de copy+present,
+~12 con frame generation).
+
+Alternativa sin código: AFMF 2 del driver de AMD (Adrenalin → Juegos → ACU → AMD Fluid Motion Frames);
+necesita ~60 fps de base.
 
 ## Restricciones
 

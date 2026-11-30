@@ -65,7 +65,7 @@ if ($Deploy) {
     # Subfolder: the ACUFixes loader lists every DLL in plugins\ as a loadable plugin.
     $ffxTarget = Join-Path $plugins 'ACUUpscale-fidelityfx'
     New-Item -ItemType Directory -Force $ffxTarget | Out-Null
-    foreach ($name in 'amd_fidelityfx_loader_dx12.dll', 'amd_fidelityfx_upscaler_dx12.dll', 'amd_fidelityfx_dx12.dll') {
+    foreach ($name in 'amd_fidelityfx_loader_dx12.dll', 'amd_fidelityfx_upscaler_dx12.dll', 'amd_fidelityfx_dx12.dll', 'amd_fidelityfx_framegeneration_dx12.dll') {
         $source = Join-Path $ffxDir $name
         if (Test-Path $source) { Copy-Item $source $ffxTarget -Force; Write-Output "DEPLOYED $ffxTarget\$name" }
         else { Write-Warning "falta ${source}: FSR no va a cargar" }

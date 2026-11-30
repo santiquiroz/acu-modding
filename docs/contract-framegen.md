@@ -107,3 +107,111 @@ std::string Status(); // para el menú
 - Sin `git add`/`commit`/`checkout`. No tocar la carpeta del juego ni lanzarlo; la prueba en el juego la corre el
   orquestador.
 - Al terminar, una línea `STATUS: DONE|DONE_WITH_CONCERNS|BLOCKED` con lo que no se pudo hacer.
+
+---
+
+# Etapas S3 y S4: swapchain de frame generation y generación de cuadros
+
+Estado de S1-S2 (commit 23cc1c3, probado en el juego): el Present real se encuentra dentro del proxy de ReShade,
+el presentador muestra escena + UI + overlay desde su swapchain D3D12 (`presenter swapchain real`). FSR on 51 fps,
+FSR on + present12 43 fps.
+
+## Decisión: un solo device D3D12
+
+El presentador deja de crear su device. Usa el device y la cola de `FsrBridge`, donde ya viven el depth, los
+vectores de movimiento y la salida de FSR (escena sin UI) como recursos D3D12. FG necesita esos recursos en el
+mismo device que su swapchain. Consecuencia: el presentador solo arma cuando FsrBridge está inicializado (FSR on).
+
+## S3. Acceso al estado de FsrBridge (`FsrBridge.h/.cpp`)
+
+```cpp
+struct Shared
+{
+    ID3D12Device* device = nullptr;
+    ID3D12CommandQueue* queue = nullptr;
+    const ffxFunctions* fn = nullptr;   // funciones del loader ya cargado
+    ID3D12Resource* depth = nullptr;    // render size, R32_FLOAT, estado COMMON entre cuadros
+    ID3D12Resource* motion = nullptr;   // render size, R16G16_FLOAT, COMMON
+    ID3D12Resource* output = nullptr;   // output size, RGBA8, escena escalada sin UI, COMMON
+    Frame lastFrame;                    // parámetros del último Evaluate correcto
+    uint64_t evaluatedFrames = 0;       // sube 1 por cada Evaluate correcto
+};
+std::optional<Shared> SharedState();    // nullopt si no está inicializado o falló
+```
+- `ffxFunctions` necesita `ffx_api_loader.h` en el header; si eso choca con otros includes, declarar la struct
+  adelantada y exponer un `const ffxFunctions*` igual.
+- `PreloadProviderDlls`: agregar `amd_fidelityfx_framegeneration_dx12.dll` a la lista.
+- `tools/build-upscale.ps1` (deploy): copiar también `amd_fidelityfx_framegeneration_dx12.dll` a
+  `plugins\ACUUpscale-fidelityfx` (mismo origen que las otras 3; existe en
+  `C:\personal\gow2-recomp\out\build\release`). Tocar solo esa lista; hay otro trabajo agregando un bloque de
+  pruebas en el mismo script.
+
+## S3. Presentador sobre el device de FsrBridge (`FramePresenter.cpp`)
+
+- `EnsureD3D12`: en vez de `D3D12CreateDevice`/`CreateCommandQueue`, tomar `device` y `queue` de
+  `FsrBridge::SharedState()` (si no hay, no armar todavía: volver sin fallar y reintentar en el próximo `Tick`).
+  Los allocators, la lista, el fence compartido D3D11↔D3D12 y su evento siguen siendo propios, creados en ese device.
+- Después de ejecutar la lista de cada cuadro y de su `Signal`, `g_context11->Wait(g_fence11, valor)`: el D3D11
+  del cuadro siguiente no debe sobrescribir depth/motion/output antes de que la cola D3D12 los lea (mismo patrón que
+  `FsrBridge::RunOnGpu`).
+- Ventana hija: agregar `WS_DISABLED` al estilo. `HTTRANSPARENT` solo funciona entre ventanas del mismo hilo y la
+  hija vive en otro; una hija deshabilitada deja pasar el mouse al padre.
+- `OnPresent` tiene ~90 líneas: partirlo en funciones cortas con nombre (tamaños/recreación, copia D3D11 a la
+  compartida, grabar la lista, presentar y medir).
+
+## S4. Frame generation (`src/FrameGeneration.h/.cpp`, nuevo)
+
+```cpp
+namespace FrameGeneration
+{
+IDXGISwapChain4* CreateSwapchain(const FsrBridge::Shared& shared, IDXGIFactory2* factory, HWND hwnd,
+    const DXGI_SWAP_CHAIN_DESC1& desc);                     // nullptr si falla (loguea el motivo)
+bool Prepare(ID3D12GraphicsCommandList* list, const FsrBridge::Shared& shared, uint64_t frameId);
+void Configure(uint64_t frameId, bool prepared, bool hudless);
+void Destroy();                                             // FG context y swapchain context, en ese orden
+std::string Status();
+}
+```
+Copiar el ciclo de `C:\personal\gow2-sdk-wt\src\graphics\d3d12\gow2_framegen.cpp` (`Create`, `CreateContext`,
+`EnsureContext`, `Prepare`, `ConfigureFrame`, `Dispatch`, `Released`), sin los CVAR de rex.
+- `CreateSwapchain`: `ffxCreateContextDescFrameGenerationSwapChainForHwndDX12` con backend DX12 (`shared.device`),
+  `gameQueue = shared.queue`, la fábrica de System32 que ya usa el presentador, y la misma `DXGI_SWAP_CHAIN_DESC1`
+  del presentador (FLIP_DISCARD, 3 buffers, formato sin `_SRGB`). Loguear `frame generation swapchain on WxH`.
+- Contexto FG (perezoso en `Prepare`, recrear si cambia render size o display size): `ffxCreateContextDescFrameGeneration`
+  con `FFX_FRAMEGENERATION_ENABLE_DEPTH_INVERTED` si `lastFrame.depthInverted`, `displaySize` = back buffer,
+  `maxRenderSize` = render size de `lastFrame`, `backBufferFormat = ffxApiGetSurfaceFormatDX12(formato)`. Antes,
+  consultar y loguear una vez los providers de `FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATION` (como
+  `LoadProviders` de FsrBridge); sin override de versión; si falla, loguear y probar el de mayor 3 (como
+  `FallBackToFsr3`).
+- `Prepare`: barreras `COMMON → PIXEL_SHADER_RESOURCE | NON_PIXEL_SHADER_RESOURCE` para depth y motion,
+  `ffxDispatchDescFrameGenerationPrepareV2` (frameID, lista, `renderSize`, `jitterOffset` = jitter de `lastFrame`,
+  `motionVectorScale {1, 1}` igual que FsrBridge, `frameTimeDelta`, `reset`, near/far/fov de `lastFrame`,
+  `viewSpaceToMetersFactor` 1.0, depth y motion con `FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ`), barreras de vuelta.
+- `Configure`: `ffxConfigureDescFrameGeneration` con `swapChain`, `frameGenerationCallback` = función que llama a
+  `fn->Dispatch` del contexto FG bajo un mutex PROPIO (no el general: el Present de FFX sostiene su lock y llama al
+  callback; ver el comentario de `Dispatch` en gow2), `frameGenerationEnabled = prepared`, `allowAsyncWorkloads =
+  false`, `generationRect` completo, `frameID`; con `hudless`, `HUDLessColor = ffxApiGetResourceDX12(shared.output,
+  FFX_API_RESOURCE_STATE_COMMON)` (la salida de FSR es la escena escalada sin UI, mismo tamaño que el back buffer);
+  sin `hudless`, recurso vacío.
+- `Destroy`: deshabilitar en el swapchain (configure con `frameGenerationEnabled = false`), destruir el contexto FG
+  y después el del swapchain (que libera el swapchain).
+
+Integración en `FramePresenter`:
+- Tokens (en `UpscalePass`, mismo parseo que `present12`, sin duplicar): `framegen` (implica `present12`) y
+  `hudless`. Exponer `bool FrameGenerationRequested()` y `bool HudlessRequested()`.
+- Al armar con `framegen`: el swapchain sale de `FrameGeneration::CreateSwapchain` en vez de
+  `CreateSwapChainForHwnd`. Si cambia `framegen` mientras está armado: desarmar (esperar la GPU, `Destroy` o soltar
+  el swapchain) y volver a armar en el próximo `Tick`.
+- Por cuadro con `framegen`: en la misma lista, después de la copia al back buffer, `Prepare` solo si
+  `shared.evaluatedFrames` subió desde el cuadro anterior (FSR corrió este cuadro); luego `Configure(frameId,
+  prepared, hudless)`; luego `Present(0, 0)`. `frameId` = contador propio que sube 1 por cuadro presentado.
+- Log cada 600 cuadros: lo de hoy + `fg prepared N/600`. `Status()`: `presenter on WxH (frame generation, provider X)`.
+
+## Aceptación S3-S4
+
+- `pwsh -NoProfile -File tools\build-upscale.ps1` termina con `OK ...ACUUpscale.dll`, todas las pruebas OK. FG es
+  integración D3D12/FFX sin lógica pura que valga una prueba honesta: no inventar pruebas vacías.
+- No tocar `CameraJitter.*`, `CameraConstants.*`, `CameraBufferJitter.*` ni `MatrixHunt.*` (otro trabajo en curso).
+- Sin `git add`/`commit`/`checkout`; no tocar la carpeta del juego ni lanzarlo. La prueba en el juego la corre el
+  orquestador con `-Fsr "on present12;on framegen;on framegen hudless"`.
+- Al terminar, una línea `STATUS: DONE|DONE_WITH_CONCERNS|BLOCKED` con lo que no se pudo hacer.

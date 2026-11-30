@@ -11,6 +11,7 @@
 
 #include <array>
 #include <cstdlib>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -67,6 +68,9 @@ struct Bridge
     bool contextDepthInverted = false;
     std::vector<Provider> providers;
     std::string provider;
+    FsrBridge::Frame lastFrame;
+    uint64_t evaluatedFrames = 0;
+    std::mutex frameMutex;
     bool initialized = false;
     bool failed = false;
     std::string status = "not started";
@@ -175,7 +179,7 @@ std::wstring FidelityFxPath(const char* name)
 // so loading them from our folder first avoids touching the process-wide DLL search path.
 void PreloadProviderDlls()
 {
-    for (const char* name : {"amd_fidelityfx_upscaler_dx12.dll", "amd_fidelityfx_dx12.dll"})
+    for (const char* name : {"amd_fidelityfx_upscaler_dx12.dll", "amd_fidelityfx_dx12.dll", "amd_fidelityfx_framegeneration_dx12.dll"})
     {
         const std::wstring path = FidelityFxPath(name);
         if (LoadLibraryExW(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH))
@@ -444,7 +448,34 @@ bool Evaluate(ID3D11DeviceContext* immediate, const Frame& frame)
     }
     const bool sizeChanged = g.renderWidth != frame.renderWidth || g.outputWidth != frame.outputWidth
         || g.renderHeight != frame.renderHeight || g.outputHeight != frame.outputHeight;
-    return EnsureTextures(frame) && EnsureContext(frame, sizeChanged) && RunOnGpu(immediate, frame);
+    if (!EnsureTextures(frame) || !EnsureContext(frame, sizeChanged) || !RunOnGpu(immediate, frame))
+    {
+        return false;
+    }
+    std::lock_guard lock(g.frameMutex);
+    g.lastFrame = frame;
+    ++g.evaluatedFrames;
+    return true;
+}
+
+std::optional<Shared> SharedState()
+{
+    std::lock_guard lock(g.frameMutex);
+    // The D3D12 resources and lastFrame only exist after the first good Evaluate.
+    if (!g.initialized || g.failed || g.evaluatedFrames == 0)
+    {
+        return std::nullopt;
+    }
+    Shared shared;
+    shared.device = g.device12.Get();
+    shared.queue = g.queue.Get();
+    shared.fn = &g.fn;
+    shared.depth = g.depth.d3d12.Get();
+    shared.motion = g.motion.d3d12.Get();
+    shared.output = g.output.d3d12.Get();
+    shared.lastFrame = g.lastFrame;
+    shared.evaluatedFrames = g.evaluatedFrames;
+    return shared;
 }
 
 std::string Status()

@@ -1,0 +1,330 @@
+#include "../src/CameraConstants.h"
+#include "../src/UpscaleMath.h"
+
+#include <array>
+#include <cmath>
+#include <cstdio>
+#include <optional>
+#include <vector>
+
+namespace
+{
+int Fail(const char* message)
+{
+    std::printf("FAIL %s\n", message);
+    return 1;
+}
+
+bool Near(float actual, float expected, float tolerance)
+{
+    return std::fabs(actual - expected) <= tolerance;
+}
+
+bool RelNear(float actual, float expected, float tolerance)
+{
+    return std::fabs(actual - expected) <= tolerance * (1.0f + std::fabs(expected));
+}
+
+constexpr float kP00 = 1.357995f;
+constexpr float kP11 = 2.414214f;
+
+Matrix16 TestProjection()
+{
+    Matrix16 projection{};
+    projection.m[0] = kP00;
+    projection.m[5] = kP11;
+    projection.m[10] = 2.229214e-05f;
+    projection.m[11] = 0.1000022f;
+    projection.m[14] = -1.0f;
+    return projection;
+}
+
+Matrix16 TestView()
+{
+    Matrix16 view{};
+    view.m[0] = -0.9658853f;
+    view.m[1] = 0.2589712f;
+    view.m[2] = 0.0002183245f;
+    view.m[3] = 512.0109f;
+    view.m[4] = -0.06182037f;
+    view.m[5] = -0.2313899f;
+    view.m[6] = 0.970895f;
+    view.m[7] = 16.94646f;
+    view.m[8] = 0.2514844f;
+    view.m[9] = 0.9377597f;
+    view.m[10] = 0.2395058f;
+    view.m[11] = -174.7544f;
+    view.m[15] = 1.0f;
+    return view;
+}
+
+Matrix16 MultiplyRows(const Matrix16& a, const Matrix16& b)
+{
+    Matrix16 result{};
+    for (size_t row = 0; row < 4; ++row)
+    {
+        for (size_t column = 0; column < 4; ++column)
+        {
+            float sum = 0.0f;
+            for (size_t k = 0; k < 4; ++k)
+            {
+                sum += a.m[row * 4 + k] * b.m[k * 4 + column];
+            }
+            result.m[row * 4 + column] = sum;
+        }
+    }
+    return result;
+}
+
+std::array<float, 4> TransformRows(const float* rows, float x, float y, float z)
+{
+    return {rows[0] * x + rows[1] * y + rows[2] * z + rows[3], rows[4] * x + rows[5] * y + rows[6] * z + rows[7],
+        rows[8] * x + rows[9] * y + rows[10] * z + rows[11], rows[12] * x + rows[13] * y + rows[14] * z + rows[15]};
+}
+
+std::array<float, 4> TransformHomogeneous(const float* rows, const std::array<float, 4>& point)
+{
+    return {rows[0] * point[0] + rows[1] * point[1] + rows[2] * point[2] + rows[3] * point[3],
+        rows[4] * point[0] + rows[5] * point[1] + rows[6] * point[2] + rows[7] * point[3],
+        rows[8] * point[0] + rows[9] * point[1] + rows[10] * point[2] + rows[11] * point[3],
+        rows[12] * point[0] + rows[13] * point[1] + rows[14] * point[2] + rows[15] * point[3]};
+}
+
+struct TestScene
+{
+    Matrix16 projection;
+    Matrix16 view;
+    Matrix16 viewProjection;
+    Matrix16 relative;
+    Matrix16 invProjection;
+    Matrix16 invViewProjection;
+    Matrix16 invView;
+    std::vector<float> buffer608;
+    std::vector<float> buffer208;
+};
+
+void StoreRows(std::vector<float>& buffer, size_t offset, const Matrix16& matrix)
+{
+    for (size_t i = 0; i < 16; ++i)
+    {
+        buffer[offset + i] = matrix.m[i];
+    }
+}
+
+std::vector<float> SentinelBuffer(size_t floats)
+{
+    std::vector<float> data(floats);
+    for (size_t i = 0; i < floats; ++i)
+    {
+        data[i] = 1000.0f + static_cast<float>(i);
+    }
+    return data;
+}
+
+std::optional<TestScene> MakeScene()
+{
+    TestScene scene{};
+    scene.projection = TestProjection();
+    scene.view = TestView();
+    scene.viewProjection = MultiplyRows(scene.projection, scene.view);
+    Matrix16 linearView = scene.view;
+    linearView.m[3] = 0.0f;
+    linearView.m[7] = 0.0f;
+    linearView.m[11] = 0.0f;
+    scene.relative = MultiplyRows(scene.projection, linearView);
+    const std::optional<Matrix16> invProjection = Invert(scene.projection);
+    const std::optional<Matrix16> invViewProjection = Invert(scene.viewProjection);
+    const std::optional<Matrix16> invView = Invert(scene.view);
+    if (!invProjection || !invViewProjection || !invView)
+    {
+        return std::nullopt;
+    }
+    scene.invProjection = *invProjection;
+    scene.invViewProjection = *invViewProjection;
+    scene.invView = *invView;
+    scene.buffer608 = SentinelBuffer(152);
+    StoreRows(scene.buffer608, 40, scene.projection);
+    StoreRows(scene.buffer608, 56, scene.viewProjection);
+    StoreRows(scene.buffer608, 72, scene.relative);
+    StoreRows(scene.buffer608, 92, scene.invProjection);
+    StoreRows(scene.buffer608, 108, scene.invViewProjection);
+    scene.buffer208 = SentinelBuffer(52);
+    StoreRows(scene.buffer208, 0, scene.viewProjection);
+    Matrix16 identity{};
+    identity.m[0] = 1.0f;
+    identity.m[5] = 1.0f;
+    identity.m[10] = 1.0f;
+    identity.m[15] = 1.0f;
+    StoreRows(scene.buffer208, 16, identity);
+    return scene;
+}
+
+int TestClassify(const TestScene& scene)
+{
+    if (ClassifyCameraBuffer(scene.buffer608, kP00, kP11) != CameraBufferKind::Camera608)
+    {
+        return Fail("classify 608 buffer");
+    }
+    if (ClassifyCameraBuffer(scene.buffer208, kP00, kP11) != CameraBufferKind::ViewProjection208)
+    {
+        return Fail("classify 208 buffer");
+    }
+    return 0;
+}
+
+int TestReject(const TestScene& scene)
+{
+    std::vector<float> ortho = scene.buffer208;
+    ortho[12] = 0.0f;
+    ortho[13] = 0.0f;
+    ortho[14] = 0.0f;
+    ortho[15] = 1.0f;
+    if (ClassifyCameraBuffer(ortho, kP00, kP11) != CameraBufferKind::None)
+    {
+        return Fail("reject orthographic row");
+    }
+    if (ClassifyCameraBuffer(scene.buffer208, 1.0f, kP11) != CameraBufferKind::None)
+    {
+        return Fail("reject mismatched p00");
+    }
+    if (ClassifyCameraBuffer(std::vector<float>(52, 0.0f), kP00, kP11) != CameraBufferKind::None
+        || ClassifyCameraBuffer(std::vector<float>(152, 0.0f), kP00, kP11) != CameraBufferKind::None)
+    {
+        return Fail("reject zero buffers");
+    }
+    std::vector<float> shortBuffer(51, 0.0f);
+    StoreRows(shortBuffer, 0, scene.viewProjection);
+    std::vector<float> longBuffer = scene.buffer608;
+    longBuffer.push_back(0.0f);
+    if (ClassifyCameraBuffer(shortBuffer, kP00, kP11) != CameraBufferKind::None
+        || ClassifyCameraBuffer(longBuffer, kP00, kP11) != CameraBufferKind::None)
+    {
+        return Fail("reject wrong sizes");
+    }
+    std::vector<float> untouched = scene.buffer208;
+    ApplyClipJitter(untouched, CameraBufferKind::None, {0.01f, -0.02f});
+    if (untouched != scene.buffer208)
+    {
+        return Fail("None leaves data alone");
+    }
+    return 0;
+}
+
+int CheckNdcShift(const float* beforeRows, const float* afterRows, const std::array<float, 4>& world)
+{
+    const std::array<float, 4> before = TransformRows(beforeRows, world[0], world[1], world[2]);
+    const std::array<float, 4> after = TransformRows(afterRows, world[0], world[1], world[2]);
+    if (before[3] <= 0.0f || after[3] <= 0.0f)
+    {
+        return Fail("point in front of camera");
+    }
+    if (!RelNear(after[0] / after[3] - before[0] / before[3], 0.01f, 1e-5f))
+    {
+        return Fail("ndc x shifts by jx");
+    }
+    if (!RelNear(after[1] / after[3] - before[1] / before[3], -0.02f, 1e-5f))
+    {
+        return Fail("ndc y shifts by jy");
+    }
+    if (!RelNear(after[2] / after[3], before[2] / before[3], 1e-5f))
+    {
+        return Fail("ndc z unchanged");
+    }
+    return 0;
+}
+
+int TestJitter208(const TestScene& scene)
+{
+    std::vector<float> data = scene.buffer208;
+    ApplyClipJitter(data, CameraBufferKind::ViewProjection208, {0.01f, -0.02f});
+    const std::array<float, 4> world = TransformRows(scene.invView.m, 1.0f, 2.0f, -10.0f);
+    if (CheckNdcShift(scene.viewProjection.m, data.data(), world))
+    {
+        return 1;
+    }
+    for (size_t i = 16; i < data.size(); ++i)
+    {
+        if (data[i] != scene.buffer208[i])
+        {
+            return Fail("208 keeps world and tail");
+        }
+    }
+    return 0;
+}
+
+bool InJitteredMatrices(size_t i)
+{
+    return (i >= 40 && i < 88) || (i >= 92 && i < 124);
+}
+
+int TestJitter608(const TestScene& scene)
+{
+    std::vector<float> data = scene.buffer608;
+    ApplyClipJitter(data, CameraBufferKind::Camera608, {0.01f, -0.02f});
+    const std::array<float, 4> world = TransformRows(scene.invView.m, 1.0f, 2.0f, -10.0f);
+    if (CheckNdcShift(scene.viewProjection.m, data.data() + 56, world))
+    {
+        return 1;
+    }
+    const std::array<float, 4> clip = TransformHomogeneous(data.data() + 56, {world[0], world[1], world[2], 1.0f});
+    const std::array<float, 4> back = TransformHomogeneous(data.data() + 108, clip);
+    if (std::fabs(back[3]) <= 1e-6f)
+    {
+        return Fail("invVP round trip w");
+    }
+    for (size_t i = 0; i < 3; ++i)
+    {
+        if (!Near(back[i] / back[3], world[i], 1e-3f))
+        {
+            return Fail("invVP round trip");
+        }
+    }
+    const std::array<float, 4> viewPoint{1.0f, 2.0f, -10.0f, 1.0f};
+    const std::array<float, 4> viewClip = TransformHomogeneous(data.data() + 40, viewPoint);
+    const std::array<float, 4> viewBack = TransformHomogeneous(data.data() + 92, viewClip);
+    if (std::fabs(viewBack[3]) <= 1e-6f)
+    {
+        return Fail("invP round trip w");
+    }
+    for (size_t i = 0; i < 3; ++i)
+    {
+        if (!Near(viewBack[i] / viewBack[3], viewPoint[i], 1e-3f))
+        {
+            return Fail("invP round trip");
+        }
+    }
+    for (size_t i = 0; i < data.size(); ++i)
+    {
+        if (!InJitteredMatrices(i) && data[i] != scene.buffer608[i])
+        {
+            return Fail("608 keeps other floats");
+        }
+    }
+    return 0;
+}
+
+int TestPixel()
+{
+    const ClipOffset offset = PixelToClipOffset({0.5f, 0.25f}, 2560u, 1440u);
+    if (!Near(offset.x, 0.000390625f, 1e-9f) || !Near(offset.y, -0.000347222f, 1e-9f))
+    {
+        return Fail("pixel to clip offset");
+    }
+    return 0;
+}
+}
+
+int main()
+{
+    const std::optional<TestScene> scene = MakeScene();
+    if (!scene)
+    {
+        return Fail("test scene invertible");
+    }
+    if (TestClassify(*scene) || TestReject(*scene) || TestJitter208(*scene) || TestJitter608(*scene) || TestPixel())
+    {
+        return 1;
+    }
+    std::printf("OK CameraConstantsTests\n");
+    return 0;
+}

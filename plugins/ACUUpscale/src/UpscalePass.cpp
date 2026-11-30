@@ -826,7 +826,9 @@ void Tick()
     const bool wanted = CurrentOptions().enabled && !g_pass.failed;
     g_enabled.store(wanted && EnsureHooks());
     g_pass.evaluatedThisFrame = false;
-    CameraJitter::SetHaltonMode(g_enabled.load() && CurrentOptions().jitter);
+    const bool fsrJitter = g_enabled.load() && CurrentOptions().jitter;
+    CameraJitter::SetHaltonMode(fsrJitter);
+    CameraJitter::SetConstantBufferMethod(fsrJitter);
 }
 
 bool IsEnabled()

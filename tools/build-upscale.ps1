@@ -41,6 +41,13 @@ if ($LASTEXITCODE -ne 0) { throw "InnerPointer tests: compilación falló ($LAST
 & $innerExe
 if ($LASTEXITCODE -ne 0) { throw "InnerPointer tests: fallaron ($LASTEXITCODE)" }
 
+$constantsExe = Join-Path $testsOut 'CameraConstantsTests.exe'
+$constantsObj = '/Fo' + $testsOut + '\'
+cl '/nologo' '/std:c++20' '/EHsc' '/W4' '/WX' ('/Fe' + $constantsExe) $constantsObj "$root\plugins\ACUUpscale\tests\CameraConstantsTests.cpp" "$root\plugins\ACUUpscale\src\CameraConstants.cpp" "$root\plugins\ACUUpscale\src\UpscaleMath.cpp"
+if ($LASTEXITCODE -ne 0) { throw "CameraConstants tests: compilación falló ($LASTEXITCODE)" }
+& $constantsExe
+if ($LASTEXITCODE -ne 0) { throw "CameraConstants tests: fallaron ($LASTEXITCODE)" }
+
 msbuild "$root\plugins\ACUUpscale\ACUUpscale.vcxproj" '-nologo' '-v:minimal' '-m' `
     '-p:Configuration=Release' '-p:Platform=x64' '-p:PlatformToolset=v145'
 if ($LASTEXITCODE -ne 0) { throw "plugin: build falló ($LASTEXITCODE)" }

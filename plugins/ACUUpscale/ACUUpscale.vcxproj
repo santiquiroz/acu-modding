@@ -122,6 +122,10 @@
     <ClCompile Include="src\InnerPointer.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
+    <ClCompile Include="src\CameraConstants.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="src\CameraBufferJitter.cpp" />
     <ClCompile Include="src\RealSwapchain.cpp" />
     <ClCompile Include="src\FramePresenter.cpp" />
   </ItemGroup>
@@ -140,6 +144,8 @@
     <ClInclude Include="src\CameraPatterns.h" />
     <ClInclude Include="src\MatrixHunt.h" />
     <ClInclude Include="src\InnerPointer.h" />
+    <ClInclude Include="src\CameraConstants.h" />
+    <ClInclude Include="src\CameraBufferJitter.h" />
     <ClInclude Include="src\RealSwapchain.h" />
     <ClInclude Include="src\FramePresenter.h" />
   </ItemGroup>

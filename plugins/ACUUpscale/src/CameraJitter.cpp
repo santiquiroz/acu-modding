@@ -1,6 +1,8 @@
 #include "pch.h"
 
 #include "CameraJitter.h"
+#include "CameraBufferJitter.h"
+#include "CameraConstants.h"
 #include "D3D11VtableIndices.h"
 #include "FrameProbe.h"
 #include "UpscaleMath.h"
@@ -85,7 +87,14 @@ std::optional<PixelOffset> g_spec;
 std::optional<PixelOffset> g_fileSpec;
 std::atomic<bool> g_halton{false};
 std::atomic<bool> g_multipleTargetsOnly{false};
+std::atomic<bool> g_fileConstantBuffer{false};  // "cb" token in ACUUpscale-jitter.txt
+std::atomic<bool> g_fsrConstantBuffer{false};   // FSR "jitter" option
 uint32_t g_haltonFrame = 0;
+
+bool UseConstantBuffer()
+{
+    return g_fileConstantBuffer.load() || g_fsrConstantBuffer.load();
+}
 
 void CallRSSetViewports(ID3D11DeviceContext* self, UINT count, const D3D11_VIEWPORT* viewports)
 {
@@ -210,7 +219,8 @@ void ReconcileViewport(ID3D11DeviceContext* self)
     }
     const Reason reason = g_active.load() ? FilterSceneTargets(self, ClassifyPass(self, viewports[0], g_shared.jitter)) : kImmediate;
     g_shared.reasons[reason] += g_active.load() ? 1 : 0;
-    const PixelOffset wanted = reason == kScene ? PixelOffset{g_shared.jitter.x, g_shared.jitter.y} : PixelOffset{};
+    const bool shiftViewport = reason == kScene && !UseConstantBuffer();
+    const PixelOffset wanted = shiftViewport ? PixelOffset{g_shared.jitter.x, g_shared.jitter.y} : PixelOffset{};
     if (wanted.x == applied.x && wanted.y == applied.y)
     {
         return;
@@ -371,6 +381,7 @@ std::optional<PixelOffset> ReadSpecFile()
     std::ifstream file(AbsolutePathInThisDLLDirectory("ACUUpscale-jitter.txt"));
     if (!file)
     {
+        g_fileConstantBuffer.store(false);
         return std::nullopt;
     }
     std::stringstream content;
@@ -381,6 +392,12 @@ std::optional<PixelOffset> ReadSpecFile()
     if (multipleTargets != std::string::npos)
     {
         text.erase(multipleTargets, 3);
+    }
+    const size_t constantBuffer = text.find("cb");
+    g_fileConstantBuffer.store(constantBuffer != std::string::npos);
+    if (constantBuffer != std::string::npos)
+    {
+        text.erase(constantBuffer, 2);
     }
     return ParseJitterSpec(text);
 }
@@ -401,6 +418,10 @@ void LogJitteredPasses()
     const auto& l = g_shared.lags;
     line += "; executed jitter lag 0/1/2/3/none: " + std::to_string(l[0]) + "/" + std::to_string(l[1]) + "/" + std::to_string(l[2])
         + "/" + std::to_string(l[3]) + "/" + std::to_string(l[4]) + "; mixed frames: " + std::to_string(g_shared.mixedFrames);
+    if (UseConstantBuffer())
+    {
+        line += "; cb jitter: " + CameraBufferJitter::TakeStats();
+    }
     Log(line);
     if (g_shared.signatures != g_shared.loggedSignatures)
     {
@@ -442,14 +463,36 @@ std::optional<PixelOffset> NextSpec()
     return g_halton.load() ? std::optional<PixelOffset>(HaltonJitter(g_haltonFrame++, kNativePhases)) : g_fileSpec;
 }
 
+std::optional<ClipOffset> OffsetForCameraUpload(ID3D11DeviceContext* context)
+{
+    std::lock_guard lock(g_shared.mutex);
+    if (!g_active.load() || !UseConstantBuffer())
+    {
+        return std::nullopt;
+    }
+    const PixelOffset jitter{g_shared.jitter.x, g_shared.jitter.y};
+    if (context == g_immediate)
+    {
+        NoteExecuted(SceneTag{jitter, ReadCameraViewProjection()});
+    }
+    else
+    {
+        RecordScenePass(context, jitter);
+    }
+    return PixelToClipOffset(jitter, g_shared.jitter.renderWidth, g_shared.jitter.renderHeight);
+}
+
 bool EnsureHooks()
 {
-    if (g_installed || FrameProbe::IsCapturing())
+    if (!g_installed && !FrameProbe::IsCapturing())
     {
-        return g_installed;
+        g_installed = InstallHooks();
+        Log(g_installed ? "jitter hooks installed on RSSetViewports/OMSetRenderTargets*" : "jitter hooks failed: no context or VirtualProtect");
     }
-    g_installed = InstallHooks();
-    Log(g_installed ? "jitter hooks installed on RSSetViewports/OMSetRenderTargets*" : "jitter hooks failed: no context or VirtualProtect");
+    if (g_installed && UseConstantBuffer())
+    {
+        CameraBufferJitter::Install(&OffsetForCameraUpload);
+    }
     return g_installed;
 }
 
@@ -491,6 +534,10 @@ void Tick()
     CloseFrame();
     g_spec = NextSpec();
     PublishFrame();
+    if (const std::optional<Matrix16> projection = ReadCameraProjection())
+    {
+        CameraBufferJitter::SetProjectionScale(projection->m[0], projection->m[5]);
+    }
 }
 
 void SetHaltonMode(bool enabled)
@@ -498,6 +545,14 @@ void SetHaltonMode(bool enabled)
     if (g_halton.exchange(enabled) != enabled)
     {
         Log(enabled ? "jitter: Halton sequence for FSR" : "jitter: Halton sequence off");
+    }
+}
+
+void SetConstantBufferMethod(bool enabled)
+{
+    if (g_fsrConstantBuffer.exchange(enabled) != enabled)
+    {
+        Log(enabled ? "jitter: constant buffer method" : "jitter: constant buffer method off");
     }
 }
 

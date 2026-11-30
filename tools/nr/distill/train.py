@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import math
 import sys
 import time
@@ -212,6 +213,51 @@ def lr_factor(step, steps):
     return 0.1 + 0.9 * 0.5 * (1.0 + math.cos(math.pi * step / steps))
 
 
+def all_finite(tensors):
+    items = list(tensors)
+    if not items:
+        return True
+    return torch.stack([torch.isfinite(t).all() for t in items]).all().item()
+
+
+def next_best(best: float, psnr: float) -> float:
+    return psnr if math.isfinite(psnr) and psnr > best else best
+
+
+def snapshot(student, opt, scaler):
+    params = {key: value.detach().cpu().clone() for key, value in student.params.items()}
+    state = copy.deepcopy(opt.state_dict())
+    for entry in state["state"].values():
+        for key, value in entry.items():
+            if torch.is_tensor(value):
+                entry[key] = value.cpu()
+    return {"params": params, "opt": state, "scaler": copy.deepcopy(scaler.state_dict())}
+
+
+def restore(student, opt, scaler, snap):
+    with torch.no_grad():
+        for key, value in snap["params"].items():
+            student.params[key].copy_(value)
+    opt.load_state_dict(snap["opt"])
+    scaler.load_state_dict(snap["scaler"])
+
+
+def train_step(total, opt, scaler, params):
+    if not math.isfinite(float(total.detach())):
+        return "skip_loss", float("nan")
+    scaler.scale(total).backward()
+    scaler.unscale_(opt)
+    norm = torch.nn.utils.clip_grad_norm_(params, 1.0)
+    if not math.isfinite(float(norm)):
+        scaler.update(scaler.get_scale() / 2)
+        return "skip_grad", float(norm)
+    scaler.step(opt)
+    scaler.update()
+    if not all_finite(params):
+        return "bad_params", float(norm)
+    return "ok", float(norm)
+
+
 def psnr(a, b):
     mse = ((a.astype(np.float64) - b.astype(np.float64)) ** 2).mean()
     return float("inf") if mse == 0 else 10.0 * math.log10(65025.0 / mse)
@@ -252,10 +298,10 @@ def export_student(out, student, sizes):
                      out / "dlssnr-small.bin")
 
 
-def save_checkpoint(path, student, opt, scaler, step, best):
+def save_checkpoint(path, student, opt, scaler, step, best, lr_scale=1.0):
     torch.save({"params": {key: value.detach().cpu() for key, value in student.params.items()},
                 "opt": opt.state_dict(), "scaler": scaler.state_dict(),
-                "step": step, "best": best}, path)
+                "step": step, "best": best, "lr_scale": lr_scale}, path)
 
 
 def load_params(student, ckpt):
@@ -271,7 +317,7 @@ def load_checkpoint(student, opt, scaler, path):
     load_params(student, ckpt)
     opt.load_state_dict(ckpt["opt"])
     scaler.load_state_dict(ckpt["scaler"])
-    return int(ckpt["step"]), float(ckpt["best"])
+    return int(ckpt["step"]), float(ckpt["best"]), float(ckpt.get("lr_scale", 1.0))
 
 
 def start_csv(path, columns, appending):
@@ -280,25 +326,31 @@ def start_csv(path, columns, appending):
     path.write_text(",".join(columns) + "\n")
 
 
-def log_row(path, done, loss_value, terms, lr, scale, build_s, teacher_s, student_s):
+def log_row(path, done, loss_value, terms, lr, grad_norm, skipped, rollbacks, scale,
+            build_s, teacher_s, student_s):
     line = ",".join([str(done), f"{loss_value:.6f}", *(f"{term:.6f}" for term in terms), f"{lr:.3e}",
-                     f"{scale:.0f}", f"{build_s:.3f}", f"{teacher_s:.3f}", f"{student_s:.3f}"])
+                     f"{grad_norm:.6f}", str(skipped), str(rollbacks), f"{scale:.0f}", f"{build_s:.3f}",
+                     f"{teacher_s:.3f}", f"{student_s:.3f}"])
     with path.open("a") as handle:
         handle.write(line + "\n")
     print(line, flush=True)
 
 
-def eval_and_save(out, student, teacher, holdout, device, controls, opt, scaler, done, best, sizes):
+def eval_and_save(out, student, teacher, holdout, device, controls, opt, scaler, done, best,
+                  sizes, lr_scale=1.0):
     psnr_mean, corr_mean, secs = evaluate(student, teacher, holdout, device, controls)
     with (out / "eval.csv").open("a") as handle:
         handle.write(f"{done},{psnr_mean:.3f},{corr_mean:.6f},{secs:.1f}\n")
     print(f"eval {done}: psnr={psnr_mean:.3f} edit_corr={corr_mean:.6f} secs={secs:.1f}", flush=True)
-    save_checkpoint(out / "last.pt", student, opt, scaler, done, best)
-    if psnr_mean > best:
-        best = psnr_mean
-        save_checkpoint(out / "best.pt", student, opt, scaler, done, best)
+    finite = all_finite(student.params.values())
+    new_best = next_best(best, psnr_mean) if finite else best
+    save_checkpoint(out / "last.pt", student, opt, scaler, done, new_best, lr_scale)
+    if new_best != best:
+        save_checkpoint(out / "best.pt", student, opt, scaler, done, new_best, lr_scale)
         export_student(out, student, sizes)
-    return best
+    if not finite:
+        print(f"step {done}: non-finite parameters, best.pt and export left untouched", flush=True)
+    return new_best
 
 
 def run(args):
@@ -323,15 +375,17 @@ def run(args):
     assert params, "no trainable parameters"
     opt = torch.optim.Adam(params, lr=args.lr, betas=(0.9, 0.99))
     scaler = torch.amp.GradScaler("cpu", init_scale=trainable.LOSS_SCALE, growth_interval=200)
-    completed, best = 0, float("-inf")
+    completed, best, lr_scale = 0, float("-inf"), 1.0
     if args.resume is None and Path(args.init).suffix == ".pt":
         load_params(student, torch.load(args.init, map_location="cpu"))
     if args.resume is not None:
-        completed, best = load_checkpoint(student, opt, scaler, args.resume)
+        completed, best, lr_scale = load_checkpoint(student, opt, scaler, args.resume)
+    good = snapshot(student, opt, scaler)
     if args.mode == "local":
         keep = keep_local(segs)
         columns = ["step", "loss", *(seg.name for seg in segs if seg.trainable),
-                   "lr", "scale", "build_s", "teacher_s", "student_s"]
+                   "lr", "grad_norm", "skipped", "rollbacks", "scale", "build_s", "teacher_s",
+                   "student_s"]
 
         def forward_fn(frame):
             return local_forward(teacher, student, segs, keep, frame, device, controls)
@@ -339,7 +393,8 @@ def run(args):
         teacher_last = len(teacher_plan) - 1
         keep = keep_e2e(segs)
         teacher_keep = {teacher_last} | {seg.last_teacher for seg in segs if seg.trainable}
-        columns = ["step", "loss", "out_l1", "seg_rel", "lr", "scale", "build_s", "teacher_s", "student_s"]
+        columns = ["step", "loss", "out_l1", "seg_rel", "lr", "grad_norm", "skipped",
+                   "rollbacks", "scale", "build_s", "teacher_s", "student_s"]
 
         def forward_fn(frame):
             return e2e_forward(teacher, student, segs, keep, teacher_keep, teacher_last,
@@ -347,39 +402,51 @@ def run(args):
     start_csv(out / "train.csv", columns, args.resume is not None)
     start_csv(out / "eval.csv", ["step", "psnr", "edit_corr", "secs"], args.resume is not None)
     print(",".join(columns), flush=True)
-    rng = np.random.default_rng(args.seed)
-    torch.manual_seed(args.seed)
+    rng = np.random.default_rng([args.seed, completed])
+    torch.manual_seed(args.seed + completed)
     controls = dlssnr_io.Controls()
     last_eval = -1
+    skipped, rollbacks, bad_streak = 0, 0, 0
     try:
         for step in range(completed, args.steps):
-            lr = args.lr * lr_factor(step, args.steps)
+            lr = args.lr * lr_factor(step, args.steps) * lr_scale
             opt.param_groups[0]["lr"] = lr
             frame = augment(load_frame(train_paths[int(rng.integers(len(train_paths)))]), rng)
             opt.zero_grad()
             total, terms, build_s, teacher_s, forward_s = forward_fn(frame)
             loss_value = float(total.detach())
             mark = time.perf_counter()
-            scaler.scale(total).backward()
+            status, grad_norm = train_step(total, opt, scaler, params)
             backward_s = time.perf_counter() - mark
-            scaler.unscale_(opt)
-            torch.nn.utils.clip_grad_norm_(params, 1.0)
-            scaler.step(opt)
-            scaler.update()
             completed = step + 1
+            if status == "bad_params":
+                restore(student, opt, scaler, good)
+                lr_scale *= 0.5
+                rollbacks += 1
+                bad_streak += 1
+                print(f"rollback at step {completed}: parameters went non-finite, lr scale now {lr_scale}",
+                      flush=True)
+                if bad_streak >= 3:
+                    raise RuntimeError("training diverged 3 times in a row")
+            elif status != "ok":
+                skipped += 1
+            if completed % 50 == 0 and status == "ok":
+                good = snapshot(student, opt, scaler)
+                bad_streak = 0
             if completed % 10 == 0:
-                log_row(out / "train.csv", completed, loss_value, terms, lr, scaler.get_scale(),
-                        build_s, teacher_s, forward_s + backward_s)
+                log_row(out / "train.csv", completed, loss_value, terms, lr, grad_norm, skipped,
+                        rollbacks, scaler.get_scale(), build_s, teacher_s, forward_s + backward_s)
+                skipped, rollbacks = 0, 0
             if completed % args.eval_every == 0:
                 best = eval_and_save(out, student, teacher, holdout_paths, device, controls, opt,
-                                     scaler, completed, best, sizes)
+                                     scaler, completed, best, sizes, lr_scale)
                 last_eval = completed
     except (KeyboardInterrupt, Exception):
-        save_checkpoint(out / "last.pt", student, opt, scaler, completed, best)
+        save_checkpoint(out / "last.pt", student, opt, scaler, completed, best, lr_scale)
         raise
     if last_eval != args.steps:
         eval_and_save(out, student, teacher, holdout_paths, device, controls, opt, scaler,
-                      args.steps, best, sizes)
+                      args.steps, best, sizes, lr_scale)
 
 
 def main(argv=None):

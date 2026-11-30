@@ -1,4 +1,5 @@
 """Tests for segments.py, run_range and the train/export round trip. Plain asserts, prints OK. Synthetic weights, 320x320 frames, CPU only."""
+import math
 import sys
 from pathlib import Path
 
@@ -8,6 +9,7 @@ import numpy as np
 import torch
 
 from tools.nr.distill import payload_codec, segments, trainable
+from tools.nr.distill.train import next_best, restore, snapshot, train_step
 from tools.nr.small_from_ht import SMALL_FROM_HT
 from dlssnr import extract
 from dlssnr import io as dlssnr_io
@@ -207,6 +209,66 @@ def test_export_roundtrip():
         assert data == orig, name
 
 
+def test_next_best():
+    assert next_best(float("-inf"), 29.9) == 29.9
+    assert next_best(29.9, 4.8) == 29.9
+    assert next_best(29.9, float("nan")) == 29.9
+    assert next_best(29.9, float("inf")) == 29.9
+    assert next_best(29.9, 30.1) == 30.1
+
+
+def test_train_step_guards():
+    p = torch.nn.Parameter(torch.ones(8))
+    opt = torch.optim.Adam([p])
+    scaler = torch.amp.GradScaler("cpu", init_scale=2.0**10, growth_interval=200)
+    opt.zero_grad()
+    before = p.detach().clone()
+    status, norm = train_step((p * float("nan")).sum(), opt, scaler, [p])
+    assert status == "skip_loss"
+    assert torch.equal(p.detach(), before)
+    assert p.grad is None
+    p2 = torch.nn.Parameter(torch.ones(8))
+    p2.register_hook(lambda g: torch.full_like(g, float("inf")))
+    opt2 = torch.optim.Adam([p2])
+    scaler2 = torch.amp.GradScaler("cpu", init_scale=2.0**10, growth_interval=200)
+    opt2.zero_grad()
+    before2 = p2.detach().clone()
+    scale_before = scaler2.get_scale()
+    status2, _ = train_step((p2**2).sum(), opt2, scaler2, [p2])
+    assert status2 == "skip_grad"
+    assert torch.equal(p2.detach(), before2)
+    assert scaler2.get_scale() < scale_before
+    p3 = torch.nn.Parameter(torch.ones(8))
+    opt3 = torch.optim.Adam([p3])
+    scaler3 = torch.amp.GradScaler("cpu", init_scale=2.0**10, growth_interval=200)
+    opt3.zero_grad()
+    before3 = p3.detach().clone()
+    status3, norm3 = train_step((p3**2).sum(), opt3, scaler3, [p3])
+    assert status3 == "ok"
+    assert not torch.equal(p3.detach(), before3)
+    assert math.isfinite(norm3)
+
+
+def test_snapshot_restore():
+    p = torch.nn.Parameter(torch.ones(8))
+    opt = torch.optim.Adam([p])
+    scaler = torch.amp.GradScaler("cpu", init_scale=2.0**10, growth_interval=200)
+    holder = type("S", (), {})()
+    holder.params = {"p": p}
+    opt.zero_grad()
+    (p**2).sum().backward()
+    opt.step()
+    snap = snapshot(holder, opt, scaler)
+    want_param = snap["params"]["p"].clone()
+    want_avg = snap["opt"]["state"][0]["exp_avg"].clone()
+    opt.zero_grad()
+    (p**2).sum().backward()
+    opt.step()
+    restore(holder, opt, scaler, snap)
+    assert torch.equal(p.detach().cpu(), want_param)
+    assert torch.equal(opt.state_dict()["state"][0]["exp_avg"], want_avg)
+
+
 if __name__ == "__main__":
     test_segments_cover()
     print("segments_cover OK", flush=True)
@@ -218,4 +280,10 @@ if __name__ == "__main__":
     print("teacher_forcing OK", flush=True)
     test_export_roundtrip()
     print("export OK", flush=True)
+    test_next_best()
+    print("next_best OK", flush=True)
+    test_train_step_guards()
+    print("train_step OK", flush=True)
+    test_snapshot_restore()
+    print("snapshot OK", flush=True)
     print("OK")

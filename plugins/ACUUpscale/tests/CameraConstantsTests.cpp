@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <optional>
 #include <vector>
 
@@ -312,6 +313,118 @@ int TestPixel()
     }
     return 0;
 }
+
+Matrix16 Transposed(const Matrix16& matrix)
+{
+    Matrix16 result{};
+    for (size_t row = 0; row < 4; ++row)
+    {
+        for (size_t column = 0; column < 4; ++column)
+        {
+            result.m[row * 4 + column] = matrix.m[column * 4 + row];
+        }
+    }
+    return result;
+}
+
+int TestScanRows(const TestScene& scene)
+{
+    std::vector<float> data(52, 0.0f);
+    StoreRows(data, 0, scene.viewProjection);
+    const std::vector<CameraScanHit> hits = ScanCameraLike(data, kP00, kP11);
+    if (hits.size() != 1)
+    {
+        return Fail("scan rows finds one hit");
+    }
+    const CameraScanHit& hit = hits[0];
+    if (hit.offset != 0 || hit.transposed || !hit.strict || !(hit.zRowRatio < 1e-3f))
+    {
+        return Fail("scan rows hit fields");
+    }
+    return 0;
+}
+
+int TestScanTransposed(const TestScene& scene)
+{
+    std::vector<float> data(64, 0.0f);
+    StoreRows(data, 20, Transposed(scene.viewProjection));
+    const std::vector<CameraScanHit> hits = ScanCameraLike(data, kP00, kP11);
+    bool found = false;
+    for (const CameraScanHit& hit : hits)
+    {
+        if (hit.offset == 20 && !hit.transposed)
+        {
+            return Fail("scan transposed has no row hit");
+        }
+        if (hit.offset == 20 && hit.transposed && !hit.strict)
+        {
+            found = true;
+        }
+    }
+    if (!found)
+    {
+        return Fail("scan transposed finds column hit");
+    }
+    return 0;
+}
+
+int TestScanDepthRow(const TestScene& scene)
+{
+    std::vector<float> data(52, 0.0f);
+    Matrix16 depth = scene.viewProjection;
+    depth.m[8] = 0.3f;
+    depth.m[9] = 0.1f;
+    depth.m[10] = 0.2f;
+    depth.m[11] = 0.1f;
+    StoreRows(data, 0, depth);
+    const std::vector<CameraScanHit> hits = ScanCameraLike(data, kP00, kP11);
+    for (const CameraScanHit& hit : hits)
+    {
+        if (hit.offset == 0 && !hit.transposed)
+        {
+            if (hit.strict || !(hit.zRowRatio > 0.1f))
+            {
+                return Fail("scan depth row hit fields");
+            }
+            return 0;
+        }
+    }
+    return Fail("scan depth row finds hit");
+}
+
+int TestScanReject()
+{
+    if (!ScanCameraLike(std::vector<float>(52, 0.0f), kP00, kP11).empty())
+    {
+        return Fail("scan rejects zeros");
+    }
+    std::vector<float> identity(52, 0.0f);
+    identity[0] = 1.0f;
+    identity[5] = 1.0f;
+    identity[10] = 1.0f;
+    identity[15] = 1.0f;
+    if (!ScanCameraLike(identity, kP00, kP11).empty())
+    {
+        return Fail("scan rejects identity");
+    }
+    return 0;
+}
+
+int TestScanNaN(const TestScene& scene)
+{
+    std::vector<float> data(52, 0.0f);
+    StoreRows(data, 0, scene.viewProjection);
+    data[5] = std::numeric_limits<float>::quiet_NaN();
+    const std::vector<CameraScanHit> hits = ScanCameraLike(data, kP00, kP11);
+    for (const CameraScanHit& hit : hits)
+    {
+        if (hit.offset == 0)
+        {
+            return Fail("scan skips NaN window");
+        }
+    }
+    return 0;
+}
 }
 
 int main()
@@ -321,7 +434,9 @@ int main()
     {
         return Fail("test scene invertible");
     }
-    if (TestClassify(*scene) || TestReject(*scene) || TestJitter208(*scene) || TestJitter608(*scene) || TestPixel())
+    if (TestClassify(*scene) || TestReject(*scene) || TestJitter208(*scene) || TestJitter608(*scene) || TestPixel()
+        || TestScanRows(*scene) || TestScanTransposed(*scene) || TestScanDepthRow(*scene) || TestScanReject()
+        || TestScanNaN(*scene))
     {
         return 1;
     }

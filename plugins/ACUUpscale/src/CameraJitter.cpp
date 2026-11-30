@@ -618,6 +618,7 @@ void Tick()
     {
         CameraBufferJitter::SetProjectionScale(projection->m[0], projection->m[5]);
     }
+    CameraBufferJitter::Tick();
 }
 
 void SetHaltonMode(bool enabled)

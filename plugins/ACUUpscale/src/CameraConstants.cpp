@@ -1,6 +1,8 @@
 #include "CameraConstants.h"
 
+#include <array>
 #include <cmath>
+#include <vector>
 
 namespace
 {
@@ -69,6 +71,65 @@ void JitterInverse(std::span<float> data, size_t offset, ClipOffset jitter)
         data[offset + row * 4 + 3] -= jitter.x * data[offset + row * 4] + jitter.y * data[offset + row * 4 + 1];
     }
 }
+
+bool LooseMatchesScale(float actual, float expected)
+{
+    return std::fabs(actual - expected) <= 0.02f * std::fabs(expected);
+}
+
+bool IsFiniteWindow(const float* window)
+{
+    for (size_t i = 0; i < kMatrixFloats; ++i)
+    {
+        if (!std::isfinite(window[i]))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool IsLooseCameraLike(const float* rows, float p00, float p11)
+{
+    const float row3 = XyzNorm(rows + 12);
+    if (row3 <= 1e-3f)
+    {
+        return false;
+    }
+    return LooseMatchesScale(XyzNorm(rows) / row3, p00) && LooseMatchesScale(XyzNorm(rows + 4) / row3, p11);
+}
+
+void TransposeWindow(const float* rows, float* transposed)
+{
+    for (size_t row = 0; row < 4; ++row)
+    {
+        for (size_t column = 0; column < 4; ++column)
+        {
+            transposed[row * 4 + column] = rows[column * 4 + row];
+        }
+    }
+}
+
+void ScanWindow(std::vector<CameraScanHit>& hits, std::span<const float> data, size_t offset, float p00, float p11)
+{
+    const float* rows = data.data() + offset;
+    if (!IsFiniteWindow(rows))
+    {
+        return;
+    }
+    if (IsLooseCameraLike(rows, p00, p11))
+    {
+        hits.push_back(
+            {offset, false, IsCameraProjection(data, offset, p00, p11), XyzNorm(rows + 8) / XyzNorm(rows + 12), rows[11]});
+    }
+    std::array<float, kMatrixFloats> transposed{};
+    TransposeWindow(rows, transposed.data());
+    if (IsLooseCameraLike(transposed.data(), p00, p11))
+    {
+        hits.push_back({offset, true, false, XyzNorm(transposed.data() + 8) / XyzNorm(transposed.data() + 12),
+            transposed[11]});
+    }
+}
 }
 
 CameraBufferKind ClassifyCameraBuffer(std::span<const float> data, float p00, float p11)
@@ -87,6 +148,16 @@ CameraBufferKind ClassifyCameraBuffer(std::span<const float> data, float p00, fl
         return IsCameraProjection(data, 0, p00, p11) ? CameraBufferKind::ViewProjection208 : CameraBufferKind::None;
     }
     return CameraBufferKind::None;
+}
+
+std::vector<CameraScanHit> ScanCameraLike(std::span<const float> data, float p00, float p11)
+{
+    std::vector<CameraScanHit> hits;
+    for (size_t offset = 0; offset + kMatrixFloats <= data.size(); offset += 4)
+    {
+        ScanWindow(hits, data, offset, p00, p11);
+    }
+    return hits;
 }
 
 void ApplyClipJitter(std::span<float> data, CameraBufferKind kind, ClipOffset offset)

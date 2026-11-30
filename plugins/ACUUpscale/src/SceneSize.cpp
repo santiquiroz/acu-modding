@@ -99,6 +99,11 @@ std::optional<Size> Current()
     return published ? std::optional<Size>(Unpack(published)) : SwapchainSize();
 }
 
+std::optional<Size> Swapchain()
+{
+    return SwapchainSize();
+}
+
 bool Matches(unsigned width, unsigned height)
 {
     const auto size = Current();

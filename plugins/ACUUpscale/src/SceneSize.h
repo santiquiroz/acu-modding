@@ -18,6 +18,7 @@ struct Size
 void Observe(unsigned count, ID3D11RenderTargetView* const* views, ID3D11DepthStencilView* depth);
 void EndFrame();
 std::optional<Size> Current();
+std::optional<Size> Swapchain();
 bool Matches(unsigned width, unsigned height);
 bool MatchesSwapchain(unsigned width, unsigned height);
 }

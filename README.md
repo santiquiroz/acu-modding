@@ -73,7 +73,7 @@ Verificado en partida (Realista): los 16 campos del equipo cambian al valor espe
 
 Insert → `ACUUpscale.dll`: casilla "FSR 4 (AA nativo)" y slider "Nitidez" (0.5 por defecto). Pide **Anti-Aliasing apagado** en las opciones gráficas (`AntiAliasingMode=0`); con MSAA el plugin avisa y no evalúa.
 
-Qué hace: copia el color de la escena antes de la UI, el depth y unos vectores de movimiento de cámara (calculados por compute desde el depth y la VP actual y anterior) a texturas compartidas con un dispositivo D3D12, corre FSR 4.1.2 del cargador de FidelityFX a 2560x1440 → 2560x1440 y devuelve solo el RGB al juego. No escala: reemplaza al MSAA. Sin jitter de cámara, porque correr el viewport rompe la luz diferida del juego (ver `docs/upscale-plan.md`).
+Qué hace: copia el color de la escena antes de la UI, el depth y unos vectores de movimiento de cámara (calculados por compute desde el depth y la VP actual y anterior) a texturas compartidas con un dispositivo D3D12, corre FSR 4.1.2 del cargador de FidelityFX a 2560x1440 → 2560x1440 y devuelve solo el RGB al juego. A resolución nativa no escala: reemplaza al MSAA. Con la opción `jitter`, el desplazamiento subpíxel de FSR (Halton) se aplica a la proyección de la cámara en los constant buffers que leen los shaders (608 bytes en el slot 2 y 208 en el slot 4), así la escena se mueve y la UI y la luz no (ver `docs/upscale-plan.md`).
 
 | AA=0, tejado, 1440p | FPS (`ACUUpscale-fps.txt`) |
 |---|---|
@@ -81,9 +81,18 @@ Qué hace: copia el color de la escena antes de la UI, el depth y unos vectores 
 | FSR 4.1 AA nativo | ~55 |
 | MSAA 4x del juego (AA=3) | ~43 |
 
-El menú escribe `ACUFixes\plugins\ACUUpscale-fsr.txt` (`on sharp=0.5`; sin archivo = apagado). Opciones de diagnóstico en el mismo archivo: `noreverse`, `nomotion`, `srgbflag`, `evalcamera`, `jitter`, `noapply`. Las DLL de FidelityFX van en `plugins\ACUUpscale-fidelityfx\` porque el cargador de ACUFixes ofrece como plugin toda DLL de `plugins\`.
+El menú escribe `ACUFixes\plugins\ACUUpscale-fsr.txt` (`on sharp=0.5`; sin archivo = apagado). Más opciones en el mismo archivo: `jitter` (Halton por constant buffer), `present12`, `framegen`, `hudless`, y de diagnóstico `noreverse`, `nomotion`, `srgbflag`, `evalcamera`, `noapply`. Las DLL de FidelityFX van en `plugins\ACUUpscale-fidelityfx\` porque el cargador de ACUFixes ofrece como plugin toda DLL de `plugins\`.
 
-Frame generation: la de FidelityFX es solo D3D12 y exige reemplazar el swapchain (otro proyecto). En D3D11 la vía es AFMF 2 del driver (Adrenalin → Juegos → ACU), que pide ~60 fps de base.
+Frame generation (`framegen`, mejor con `hudless`): el plugin presenta cada cuadro desde un swapchain D3D12 propio en una ventana hija del juego (`present12`) y ese swapchain es el de frame generation de FidelityFX, alimentado con el depth, los vectores y la escena sin UI de FSR. Medido a 1440p: el juego baja de ~47 a ~40 fps y se presentan ~80 por segundo (el monitor del juego va a 75 Hz). Requiere FSR activo. Alternativa sin el plugin: AFMF 2 del driver (Adrenalin → Juegos → ACU).
+
+| Mismo tejado, 1440p | FPS del juego | Presentados |
+|---|---|---|
+| FSR off | ~69 | ~69 |
+| FSR on | ~51-53 | igual |
+| FSR on + `present12` | ~47 | igual |
+| FSR on + `framegen hudless` | ~40 | ~80 |
+
+Resolución interna (escalado real): en `GFXSettings.ACU.xml` poner `<RESOLUTION Width="1760" Height="990"` (un modo de la lista) y en `ACU.ini` `DisplayWidth=1760`, `DisplayHeight=990`, `WindowMode=1`, `Stretching=1`, con el juego cerrado (`tools/acu-upscale-test.ps1 -Resolution 1760x990 -WindowMode 1 -Stretching 1` lo hace). Con FSR activo el plugin escala 1760x990 → 2560x1440 y compone la UI del juego encima. Medido: FSR on ~61 fps; con `framegen hudless` ~47 de juego y ~94 presentados. Sin FSR ese modo se ve mal (el motor lo dibuja en una franja central); volver a `WindowMode=0` y 2560x1440. El mouse en los menús del juego queda corrido; teclado y mando sirven.
 
 ## Configuración fuera de la carpeta del juego
 
@@ -134,7 +143,8 @@ Todo con `pwsh` (PowerShell 7). Las capturas usan Windows.Graphics.Capture (venv
 - `tools/wgc-fps.py <hwnd> <segundos>`: cuenta cuadros WGC. Sirve para comparar, no como valor absoluto: lee ~0.63 de lo que muestra ReShade.
 - `tools/build-hardcore.ps1 [-Deploy]`: pruebas de lógica + build del plugin con BuildTools 2026 (v145). Necesita las libs de CommonLibACU en `src/ACUFixes` (HEAD) y `Common_PluginSide` en `src/ACUFixes-v0.9.3` (ver `docs/RE-MAP-hardcore.md`, sección Build).
 - `tools/build-upscale.ps1 [-Deploy]`: pruebas de lógica + build de ACUUpscale. `-Deploy` copia el plugin y las DLL de FidelityFX (de `ACU_FFX_DLL_DIR` o un build local del SDK) a `plugins\ACUUpscale-fidelityfx\`.
-- `tools/acu-upscale-test.ps1 [-Deploy] [-Fsr "on;off"] [-AaMode n] [-Jitter "x y"] [-DumpFrame]`: arnés de ACUUpscale. Reinicia el juego si hace falta, entra en partida, prueba cada variante con capturas y FPS. `-DumpFrame` pide un volcado de entrada/salida de FSR durante un paneo y lo analiza.
+- `tools/acu-upscale-test.ps1 [-Deploy] [-Fsr "on;off"] [-AaMode n] [-Jitter "x y"] [-DumpFrame] [-Hunt] [-Resolution WxH] [-Stretching n] [-WindowMode n]`: arnés de ACUUpscale. Reinicia el juego si hace falta, entra en partida, prueba cada variante con capturas y FPS. `-DumpFrame` pide un volcado de entrada/salida de FSR durante un paneo y lo analiza.
+- `tools/acu-fsr-jitter-check.ps1 [-Modes "<fsr>|<jitter>", ...]`: con el juego abierto, compara modos de FSR (fps, nitidez y estabilidad entre capturas).
 - `tools/fsr-frame-dump.py <dir> <ancho> <alto> [--png]`: lee el volcado (`ACUUpscale-dumpframe.txt` lo dispara): diferencia entrada/salida, energía de bordes, alfa, error de reproyección con y sin vectores, y corrimiento medido por correlación de fase contra el vector medio. `--selftest` prueba el analizador.
 - `tools/img-shift.py <a.png> <b.png> x y ancho alto`: corrimiento entre dos capturas por correlación de fase en ese recuadro. `--bands <png>`: ancho de la franja negra de cada borde.
 - `tools/tests/`: `parse-check.ps1` (sintaxis de todos los scripts) e `ini-file-check.ps1`.

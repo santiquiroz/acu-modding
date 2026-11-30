@@ -129,6 +129,7 @@
     <ClCompile Include="src\RealSwapchain.cpp" />
     <ClCompile Include="src\FramePresenter.cpp" />
     <ClCompile Include="src\FrameGeneration.cpp" />
+    <ClCompile Include="src\UpscaleComposite.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\pch.h" />
@@ -150,6 +151,7 @@
     <ClInclude Include="src\RealSwapchain.h" />
     <ClInclude Include="src\FramePresenter.h" />
     <ClInclude Include="src\FrameGeneration.h" />
+    <ClInclude Include="src\UpscaleComposite.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

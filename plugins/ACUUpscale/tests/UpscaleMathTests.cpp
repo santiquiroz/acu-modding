@@ -83,6 +83,31 @@ int TestHalton()
     return 0;
 }
 
+int TestNeedsComposite()
+{
+    if (!NeedsComposite(1760, 990, 2560, 1440))
+    {
+        return Fail("composite for smaller render");
+    }
+    if (NeedsComposite(2560, 1440, 2560, 1440))
+    {
+        return Fail("no composite at native");
+    }
+    if (NeedsComposite(0, 0, 2560, 1440))
+    {
+        return Fail("no composite for empty render");
+    }
+    if (NeedsComposite(2560, 1440, 1760, 990))
+    {
+        return Fail("no composite when render is larger");
+    }
+    if (!NeedsComposite(2560, 990, 2560, 1440))
+    {
+        return Fail("composite when one axis is smaller");
+    }
+    return 0;
+}
+
 int TestMatrices()
 {
     const Matrix16 m{{2.0f, 0.0f, 0.0f, 0.0f, 0.0f, 3.0f, 0.0f, 0.0f, 1.0f, 0.5f, 4.0f, 1.0f, 5.0f, -2.0f, 0.25f, 1.0f}};
@@ -108,7 +133,7 @@ int TestMatrices()
 
 int main()
 {
-    if (TestParse() || TestHalton() || TestMatrices())
+    if (TestParse() || TestHalton() || TestNeedsComposite() || TestMatrices())
     {
         return 1;
     }

@@ -99,7 +99,7 @@ Trampas encontradas: una ventana sin bordes más grande que la resolución del j
 escena a 2560x1440) hacía que nada coincidiera con el swapchain; el tamaño de escena sale ahora del
 target HDR que se dibuja con depth (`SceneSize`).
 
-Pendiente: resolución interna (fase 4). Jitter real y frame generation: ver abajo.
+Jitter real, frame generation y resolución interna (fase 4): ver abajo.
 
 ## Jitter real: dónde leen la cámara los shaders (fase 3)
 
@@ -144,6 +144,26 @@ Costo por etapa en la misma escena: FSR off 69 fps, FSR on 51-53, + presentador 
 
 Alternativa sin código: AFMF 2 del driver de AMD (Adrenalin → Juegos → ACU → AMD Fluid Motion Frames);
 necesita ~60 fps de base.
+
+## Resolución interna (fase 4)
+
+La resolución la manda `<RESOLUTION Width= Height=>` de `GFXSettings.ACU.xml` (tiene que ser un modo de su
+lista, p. ej. 1760x990) y solo se respeta con `ACU.ini` `WindowMode=1`; con `Stretching=1` el motor dibuja la
+escena y la UI a esa resolución y el swapchain sigue en 2560x1440. El motor lo presenta mal (franja central
+aplastada, resto negro). `docs/contract-internal-resolution.md`:
+- FSR escala de la escena (R) al swapchain (D) cuando R < D (`UpscaleMath::NeedsComposite`); la fase Halton
+  usa `JitterPhaseCount(R, D)`.
+- `UpscaleComposite`: al bindear el back buffer (pasada 186) copia la textura 5, que ya tiene la UI. En el `Tick`
+  del plugin, que ACUFixes corre antes de dibujar ImGui, un compute a D escribe la salida de FSR donde 5 no cambió
+  y la UI escalada donde la pasada 185 la cambió (máscara por diferencia contra la copia previa a la UI, ganancia
+  64), y lo copia al back buffer. ImGui, ReShade, el presentador y frame generation trabajan encima.
+
+Medido a 1760x990 → 2560x1440 (mismo tejado): FSR on 61 fps (51-53 a nativa); FSR + frame generation hudless
+47 fps de juego y 91-94 presentados (40 → 80 a nativa). Escena casi igual a FSR nativo y texto de UI limpio.
+Sin FSR, en ese modo se ve la franja del motor: hay que volver a `WindowMode=0` y 2560x1440.
+
+Limitación: el motor cree que la UI está en la franja, así que el clic con mouse en menús queda corrido
+(teclado y mando funcionan). Arreglo pendiente: mapear `GetCursorPos` con el viewport de la pasada 186.
 
 ## Restricciones
 

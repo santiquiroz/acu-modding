@@ -8,6 +8,7 @@
 #include "FsrBridge.h"
 #include "PluginRuntime.h"
 #include "SceneSize.h"
+#include "UpscaleComposite.h"
 #include "UpscaleMath.h"
 
 #include <d3dcompiler.h>
@@ -138,8 +139,11 @@ struct Pass
     ComPtr<ID3D11ComputeShader> mergeShader;
     ComPtr<ID3D11ComputeShader> shader;
     ComPtr<ID3D11Buffer> constants;
-    UINT width = 0;
-    UINT height = 0;
+    UINT renderWidth = 0;
+    UINT renderHeight = 0;
+    UINT displayWidth = 0;
+    UINT displayHeight = 0;
+    bool composite = false;
     std::optional<Matrix16> previousViewProjection;
     std::chrono::steady_clock::time_point lastEvaluation{};
     bool evaluatedThisFrame = false;
@@ -343,7 +347,7 @@ bool EnsureDepthView(ID3D11Device* device)
     return true;
 }
 
-bool EnsureResources(ID3D11Device* device, UINT width, UINT height)
+bool EnsureResources(ID3D11Device* device, UINT renderWidth, UINT renderHeight, UINT displayWidth, UINT displayHeight)
 {
     if (!g_pass.shader && !CreateShader(device))
     {
@@ -353,16 +357,28 @@ bool EnsureResources(ID3D11Device* device, UINT width, UINT height)
     {
         return false;
     }
-    if (g_pass.width != width || g_pass.height != height)
+    g_pass.composite = NeedsComposite(renderWidth, renderHeight, displayWidth, displayHeight);
+    if (g_pass.renderWidth != renderWidth || g_pass.renderHeight != renderHeight || g_pass.displayWidth != displayWidth
+        || g_pass.displayHeight != displayHeight)
     {
-        g_pass.width = width;
-        g_pass.height = height;
+        g_pass.renderWidth = renderWidth;
+        g_pass.renderHeight = renderHeight;
+        g_pass.displayWidth = displayWidth;
+        g_pass.displayHeight = displayHeight;
         g_pass.reset = true;
-        if (!CreateTarget(device, DXGI_FORMAT_R32_FLOAT, width, height, g_pass.deviceDepth, g_pass.deviceDepthTarget)
-            || !CreateTarget(device, DXGI_FORMAT_R16G16_FLOAT, width, height, g_pass.motion, g_pass.motionTarget)
-            || !CreateTarget(device, DXGI_FORMAT_R8G8B8A8_UNORM, width, height, g_pass.merged, g_pass.mergedTarget)
-            || !CreateReadable(device, DXGI_FORMAT_R8G8B8A8_UNORM, width, height, g_pass.upscaled, g_pass.upscaledView)
-            || !CreateReadable(device, DXGI_FORMAT_R8G8B8A8_UNORM, width, height, g_pass.inputCopy, g_pass.inputCopyView))
+        UpscaleComposite::Reset();
+        if (g_pass.composite)
+        {
+            Log("upscale: render " + std::to_string(renderWidth) + "x" + std::to_string(renderHeight) + " -> display "
+                + std::to_string(displayWidth) + "x" + std::to_string(displayHeight) + " (composite)");
+        }
+        const UINT outWidth = g_pass.composite ? displayWidth : renderWidth;
+        const UINT outHeight = g_pass.composite ? displayHeight : renderHeight;
+        if (!CreateTarget(device, DXGI_FORMAT_R32_FLOAT, renderWidth, renderHeight, g_pass.deviceDepth, g_pass.deviceDepthTarget)
+            || !CreateTarget(device, DXGI_FORMAT_R16G16_FLOAT, renderWidth, renderHeight, g_pass.motion, g_pass.motionTarget)
+            || !CreateTarget(device, DXGI_FORMAT_R8G8B8A8_UNORM, renderWidth, renderHeight, g_pass.merged, g_pass.mergedTarget)
+            || !CreateReadable(device, DXGI_FORMAT_R8G8B8A8_UNORM, outWidth, outHeight, g_pass.upscaled, g_pass.upscaledView)
+            || !CreateReadable(device, DXGI_FORMAT_R8G8B8A8_UNORM, renderWidth, renderHeight, g_pass.inputCopy, g_pass.inputCopyView))
         {
             Problem("cannot create depth/motion targets");
             return false;
@@ -427,8 +443,8 @@ bool WriteParams(ID3D11DeviceContext* context, const Matrix16& currentToPrevious
             params.rows[row * 4 + column] = currentToPrevious.m[column * 4 + row];
         }
     }
-    params.renderSize[0] = static_cast<float>(g_pass.width);
-    params.renderSize[1] = static_cast<float>(g_pass.height);
+    params.renderSize[0] = static_cast<float>(g_pass.renderWidth);
+    params.renderSize[1] = static_cast<float>(g_pass.renderHeight);
     params.jitter[0] = jitter.x;
     params.jitter[1] = jitter.y;
     params.reversedDepth = options.reversedDepth ? 1.0f : 0.0f;
@@ -448,7 +464,7 @@ void DispatchMotion(ID3D11DeviceContext* context)
     context->CSSetUnorderedAccessViews(0, 2, targets, nullptr);
     ID3D11Buffer* constants = g_pass.constants.Get();
     context->CSSetConstantBuffers(0, 1, &constants);
-    context->Dispatch((g_pass.width + kThreadGroupSize - 1) / kThreadGroupSize, (g_pass.height + kThreadGroupSize - 1) / kThreadGroupSize, 1);
+    context->Dispatch((g_pass.renderWidth + kThreadGroupSize - 1) / kThreadGroupSize, (g_pass.renderHeight + kThreadGroupSize - 1) / kThreadGroupSize, 1);
     ID3D11UnorderedAccessView* none[2] = {};
     context->CSSetUnorderedAccessViews(0, 2, none, nullptr);
     RestoreComputeState(context, saved);
@@ -462,7 +478,7 @@ void DispatchMerge(ID3D11DeviceContext* context)
     context->CSSetShaderResources(0, 2, views);
     ID3D11UnorderedAccessView* targets[2] = {g_pass.mergedTarget.Get(), nullptr};
     context->CSSetUnorderedAccessViews(0, 2, targets, nullptr);
-    context->Dispatch((g_pass.width + kThreadGroupSize - 1) / kThreadGroupSize, (g_pass.height + kThreadGroupSize - 1) / kThreadGroupSize, 1);
+    context->Dispatch((g_pass.renderWidth + kThreadGroupSize - 1) / kThreadGroupSize, (g_pass.renderHeight + kThreadGroupSize - 1) / kThreadGroupSize, 1);
     ID3D11ShaderResourceView* noViews[2] = {};
     context->CSSetShaderResources(0, 2, noViews);
     ID3D11UnorderedAccessView* none[2] = {};
@@ -484,8 +500,8 @@ std::string MatrixText(const Matrix16& matrix)
 
 void DumpDepthAndCamera(ID3D11DeviceContext* context, const Matrix16& viewProjection)
 {
-    const UINT xs[kDumpPoints] = {g_pass.width / 2, g_pass.width / 8, g_pass.width * 7 / 8, g_pass.width / 8, g_pass.width * 7 / 8};
-    const UINT ys[kDumpPoints] = {g_pass.height / 2, g_pass.height / 8, g_pass.height / 8, g_pass.height * 7 / 8, g_pass.height * 7 / 8};
+    const UINT xs[kDumpPoints] = {g_pass.renderWidth / 2, g_pass.renderWidth / 8, g_pass.renderWidth * 7 / 8, g_pass.renderWidth / 8, g_pass.renderWidth * 7 / 8};
+    const UINT ys[kDumpPoints] = {g_pass.renderHeight / 2, g_pass.renderHeight / 8, g_pass.renderHeight / 8, g_pass.renderHeight * 7 / 8, g_pass.renderHeight * 7 / 8};
     for (UINT i = 0; i < kDumpPoints; ++i)
     {
         const D3D11_BOX box{xs[i], ys[i], 0, xs[i] + 1, ys[i] + 1, 1};
@@ -557,7 +573,7 @@ void SaveOutputs(ID3D11DeviceContext* context, PixelOffset jitter)
     SaveTexture(context, g_pass.motion.Get(), "motion" + index);
     SaveTexture(context, g_pass.deviceDepth.Get(), "depth" + index);
     std::ostringstream line;
-    line << "upscale frame dump " << index << ": " << g_pass.width << "x" << g_pass.height << " jitter " << jitter.x << " " << jitter.y;
+    line << "upscale frame dump " << index << ": " << g_pass.renderWidth << "x" << g_pass.renderHeight << " jitter " << jitter.x << " " << jitter.y;
     Log(line.str());
     --g_pass.frameDumpsLeft;
     ++g_pass.frameDumpIndex;
@@ -578,8 +594,10 @@ FsrBridge::Frame BuildFrame(PixelOffset jitter, const Options& options)
     frame.depth = g_pass.deviceDepth.Get();
     frame.motion = g_pass.motion.Get();
     frame.output = g_pass.upscaled.Get();
-    frame.renderWidth = frame.outputWidth = g_pass.width;
-    frame.renderHeight = frame.outputHeight = g_pass.height;
+    frame.renderWidth = g_pass.renderWidth;
+    frame.renderHeight = g_pass.renderHeight;
+    frame.outputWidth = g_pass.composite ? g_pass.displayWidth : g_pass.renderWidth;
+    frame.outputHeight = g_pass.composite ? g_pass.displayHeight : g_pass.renderHeight;
     frame.jitterX = options.flipJitter ? -jitter.x : jitter.x;
     frame.jitterY = options.flipJitter ? -jitter.y : jitter.y;
     frame.frameMs = FrameMilliseconds();
@@ -624,7 +642,8 @@ void Evaluate(ID3D11DeviceContext* context)
     g_pass.sceneColor->GetDesc(&color);
     ComPtr<ID3D11Device> device;
     context->GetDevice(&device);
-    if (!EnsureResources(device.Get(), color.Width, color.Height))
+    const SceneSize::Size display = SceneSize::Swapchain().value_or(SceneSize::Size{color.Width, color.Height});
+    if (!EnsureResources(device.Get(), color.Width, color.Height, display.width, display.height))
     {
         return;
     }
@@ -649,7 +668,14 @@ void Evaluate(ID3D11DeviceContext* context)
     }
     if (options.apply)
     {
-        DispatchMerge(context);
+        if (g_pass.composite)
+        {
+            UpscaleComposite::Arm(g_pass.upscaled.Get(), g_pass.inputCopy.Get(), g_pass.sceneColor.Get());
+        }
+        else
+        {
+            DispatchMerge(context);
+        }
     }
     if (dumping)
     {
@@ -669,6 +695,7 @@ void STDMETHODCALLTYPE HookOMSetRenderTargets(ID3D11DeviceContext* self, UINT co
     if (self == g_pass.immediate && g_enabled.load())
     {
         TrackSceneTargets(count, views, depth);
+        UpscaleComposite::OnRenderTargets(self, count, views);
     }
 }
 
@@ -830,7 +857,13 @@ void Tick()
         g_framesUntilPoll = kControlPollFrames;
     }
     const bool wanted = CurrentOptions().enabled && !g_pass.failed;
-    g_enabled.store(wanted && EnsureHooks());
+    const bool enabledNow = wanted && EnsureHooks();
+    if (!enabledNow && g_enabled.load())
+    {
+        UpscaleComposite::Reset();
+    }
+    g_enabled.store(enabledNow);
+    UpscaleComposite::Compose(g_pass.immediate);
     g_pass.evaluatedThisFrame = false;
     const bool fsrJitter = g_enabled.load() && CurrentOptions().jitter;
     CameraJitter::SetHaltonMode(fsrJitter);
@@ -878,6 +911,7 @@ void DrawMenu()
     }
     ImGui::TextWrapped("%s", "Requiere Anti-Aliasing apagado en las opciones gráficas del juego.");
     ImGui::TextUnformatted(FsrBridge::Status().c_str());
+    ImGui::TextUnformatted(UpscaleComposite::Status().c_str());
     if (!g_pass.lastProblem.empty())
     {
         ImGui::TextWrapped("Último aviso: %s", g_pass.lastProblem.c_str());

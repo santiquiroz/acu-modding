@@ -456,11 +456,22 @@ void PollSpec()
     g_fileSpec = spec;
 }
 
-// FSR's Halton(2,3) sequence; native resolution, so 8 phases.
-std::optional<PixelOffset> NextSpec()
+uint32_t HaltonPhaseCount()
 {
     constexpr uint32_t kNativePhases = 8;
-    return g_halton.load() ? std::optional<PixelOffset>(HaltonJitter(g_haltonFrame++, kNativePhases)) : g_fileSpec;
+    const auto render = SceneSize::Current();
+    const auto display = SceneSize::Swapchain();
+    if (!render || !display)
+    {
+        return kNativePhases;
+    }
+    return JitterPhaseCount(render->width, display->width);
+}
+
+// FSR's Halton(2,3) sequence; the phase count grows with the upscale ratio (8 at native).
+std::optional<PixelOffset> NextSpec()
+{
+    return g_halton.load() ? std::optional<PixelOffset>(HaltonJitter(g_haltonFrame++, HaltonPhaseCount())) : g_fileSpec;
 }
 
 std::optional<ClipOffset> OffsetForCameraUpload(ID3D11DeviceContext* context)

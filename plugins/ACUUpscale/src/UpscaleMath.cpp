@@ -91,6 +91,19 @@ uint32_t JitterPhaseCount(uint32_t renderWidth, uint32_t outputWidth)
     return static_cast<uint32_t>(kBasePhaseCount * ratio * ratio);
 }
 
+bool NeedsComposite(unsigned renderWidth, unsigned renderHeight, unsigned displayWidth, unsigned displayHeight)
+{
+    if (renderWidth == 0 || renderHeight == 0 || displayWidth == 0 || displayHeight == 0)
+    {
+        return false;
+    }
+    if (renderWidth > displayWidth || renderHeight > displayHeight)
+    {
+        return false;
+    }
+    return renderWidth != displayWidth || renderHeight != displayHeight;
+}
+
 PixelOffset HaltonJitter(uint32_t frameIndex, uint32_t phaseCount)
 {
     const uint32_t index = frameIndex % (phaseCount ? phaseCount : 1) + 1;

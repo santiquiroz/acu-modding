@@ -5,6 +5,7 @@ param(
     [int]$WindowMode = -1,
     [string]$Jitter = "",
     [string]$Fsr = "",
+    [string]$FinalFsr = '',
     [switch]$Deploy,
     [switch]$NoRestart,
     [switch]$DumpFrame,
@@ -113,74 +114,89 @@ function Read-Fps {
     'fps file not updated'
 }
 
-Remove-Item (Join-Path $plugins 'ACUUpscale-jitter.txt') -ErrorAction SilentlyContinue
-Remove-Item (Join-Path $plugins 'ACUUpscale-fsr.txt') -ErrorAction SilentlyContinue
-$running = Get-Process ACU -ErrorAction SilentlyContinue
-if (-not ($NoRestart -and $running)) { Stop-Acu }
-if ($Deploy -and -not $NoRestart) {
-    & pwsh -NoProfile -File "$tools\build-upscale.ps1" -Deploy 2>&1 | Where-Object { $_ -match '^OK |error|falló' }
-    if ($LASTEXITCODE -ne 0) { 'BUILD FAILED'; exit 1 }
-}
-if ($AaMode -ge 0) { Set-AaMode $AaMode; "AA=$AaMode" }
-if ($Resolution -or $Stretching -ge 0 -or $WindowMode -ge 0) {
-    Set-Display $Resolution $Stretching $WindowMode
-    Select-String -Path (Join-Path $docs 'ACU.ini') -Pattern '^(DisplayWidth|DisplayHeight|Stretching|WindowMode)=' | ForEach-Object { $_.Line }
-}
-if (-not ($NoRestart -and $running) -and -not (Start-AcuInGame)) { 'NO_GAMEPLAY'; exit 2 }
-Start-Sleep -Seconds $SettleSeconds
-if ($Hunt) {
-    $logFile = Join-Path $plugins 'ACUUpscale.log'
-    $before = if (Test-Path $logFile) { @(Get-Content $logFile).Count } else { 0 }
-    Set-Content -Path (Join-Path $plugins 'ACUUpscale-hunt.txt') -Value '' -NoNewline
-    $deadline = (Get-Date).AddSeconds(30)
-    $done = $false
-    while ((Get-Date) -lt $deadline) {
-        if ((Test-Path $logFile) -and ((Get-Content $logFile | Select-Object -Skip $before) -match 'hunt: done')) { $done = $true; break }
-        Start-Sleep -Milliseconds 500
-    }
-    if (Test-Path $logFile) { Get-Content $logFile | Select-Object -Skip $before | Where-Object { $_ -match 'hunt:' } }
-    if (-not $done) { 'HUNT TIMEOUT'; exit 3 }
-    "OUT $OutDir"
-    exit 0
-}
-1..3 | ForEach-Object { "fps: $(Read-Fps)" }
-$base = Save-Snap 'base'
-$n = 0
-$JitterSpecs = @($Jitter -split ";" | Where-Object { $_.Trim() })
-foreach ($spec in $JitterSpecs) {
-    $n++
-    Set-Content -Path (Join-Path $plugins 'ACUUpscale-jitter.txt') -Value $spec -NoNewline
-    Start-Sleep -Milliseconds 2500
-    $shot = Save-Snap "jitter$n"
-    "jitter '$spec': $(Get-Bands $shot) | scene $(Get-Shift $base $shot $sceneBox) | ui $(Get-Shift $base $shot $uiBox) | fps: $(Read-Fps)"
-}
-if ($JitterSpecs.Count -gt 0) {
-    Remove-Item (Join-Path $plugins 'ACUUpscale-jitter.txt')
-    Start-Sleep -Milliseconds 2500
-    $after = Save-Snap 'after'
-    "jitter off: scene $(Get-Shift $base $after $sceneBox) | ui $(Get-Shift $base $after $uiBox)"
-}
-$FsrSpecs = @($Fsr -split ";" | Where-Object { $_.Trim() })
+$ollamaToggle = Join-Path $env:USERPROFILE '.claude\scripts\ollama-gpu-toggle.ps1'
+# The user may have paused Ollama on purpose; only bring it back if this run stopped it.
+$ollamaWasRunning = [bool](Get-Process -Name 'ollama', 'ollama app' -ErrorAction SilentlyContinue)
 $fsrFile = Join-Path $plugins 'ACUUpscale-fsr.txt'
-$m = 0
-foreach ($spec in $FsrSpecs) {
-    $m++
-    Set-Content -Path $fsrFile -Value $spec -NoNewline
-    Start-Sleep -Seconds 5
-    $fsrShot = Save-Snap "fsr$m"
-    Start-Sleep -Milliseconds 700
-    $fsrShot2 = Save-Snap "fsr$m-b"
-    "fsr '$spec': fps: $(Read-Fps) | scene $(Get-Shift $base $fsrShot $sceneBox) | vs base $(Get-Diff $base $fsrShot) | stability $(Get-Diff $fsrShot $fsrShot2)"
-    if ($DumpFrame) { Save-FrameDump "dump$m" }
+try {
+    & $ollamaToggle pause
+    Remove-Item (Join-Path $plugins 'ACUUpscale-jitter.txt') -ErrorAction SilentlyContinue
+    Remove-Item $fsrFile -ErrorAction SilentlyContinue
+    $running = Get-Process ACU -ErrorAction SilentlyContinue
+    if (-not ($NoRestart -and $running)) { Stop-Acu }
+    if ($Deploy -and -not $NoRestart) {
+        & pwsh -NoProfile -File "$tools\build-upscale.ps1" -Deploy 2>&1 | Where-Object { $_ -match '^OK |error|falló' }
+        if ($LASTEXITCODE -ne 0) { 'BUILD FAILED'; exit 1 }
+    }
+    if ($AaMode -ge 0) { Set-AaMode $AaMode; "AA=$AaMode" }
+    if ($Resolution -or $Stretching -ge 0 -or $WindowMode -ge 0) {
+        Set-Display $Resolution $Stretching $WindowMode
+        Select-String -Path (Join-Path $docs 'ACU.ini') -Pattern '^(DisplayWidth|DisplayHeight|Stretching|WindowMode)=' | ForEach-Object { $_.Line }
+    }
+    if (-not ($NoRestart -and $running) -and -not (Start-AcuInGame)) { 'NO_GAMEPLAY'; exit 2 }
+    Start-Sleep -Seconds $SettleSeconds
+    if ($Hunt) {
+        $logFile = Join-Path $plugins 'ACUUpscale.log'
+        $before = if (Test-Path $logFile) { @(Get-Content $logFile).Count } else { 0 }
+        Set-Content -Path (Join-Path $plugins 'ACUUpscale-hunt.txt') -Value '' -NoNewline
+        $deadline = (Get-Date).AddSeconds(30)
+        $done = $false
+        while ((Get-Date) -lt $deadline) {
+            if ((Test-Path $logFile) -and ((Get-Content $logFile | Select-Object -Skip $before) -match 'hunt: done')) { $done = $true; break }
+            Start-Sleep -Milliseconds 500
+        }
+        if (Test-Path $logFile) { Get-Content $logFile | Select-Object -Skip $before | Where-Object { $_ -match 'hunt:' } }
+        if (-not $done) { 'HUNT TIMEOUT'; exit 3 }
+        "OUT $OutDir"
+        exit 0
+    }
+    1..3 | ForEach-Object { "fps: $(Read-Fps)" }
+    $base = Save-Snap 'base'
+    $n = 0
+    $JitterSpecs = @($Jitter -split ";" | Where-Object { $_.Trim() })
+    foreach ($spec in $JitterSpecs) {
+        $n++
+        Set-Content -Path (Join-Path $plugins 'ACUUpscale-jitter.txt') -Value $spec -NoNewline
+        Start-Sleep -Milliseconds 2500
+        $shot = Save-Snap "jitter$n"
+        "jitter '$spec': $(Get-Bands $shot) | scene $(Get-Shift $base $shot $sceneBox) | ui $(Get-Shift $base $shot $uiBox) | fps: $(Read-Fps)"
+    }
+    if ($JitterSpecs.Count -gt 0) {
+        Remove-Item (Join-Path $plugins 'ACUUpscale-jitter.txt')
+        Start-Sleep -Milliseconds 2500
+        $after = Save-Snap 'after'
+        "jitter off: scene $(Get-Shift $base $after $sceneBox) | ui $(Get-Shift $base $after $uiBox)"
+    }
+    $FsrSpecs = @($Fsr -split ";" | Where-Object { $_.Trim() })
+    $m = 0
+    foreach ($spec in $FsrSpecs) {
+        $m++
+        Set-Content -Path $fsrFile -Value $spec -NoNewline
+        Start-Sleep -Seconds 5
+        $fsrShot = Save-Snap "fsr$m"
+        Start-Sleep -Milliseconds 700
+        $fsrShot2 = Save-Snap "fsr$m-b"
+        "fsr '$spec': fps: $(Read-Fps) | scene $(Get-Shift $base $fsrShot $sceneBox) | vs base $(Get-Diff $base $fsrShot) | stability $(Get-Diff $fsrShot $fsrShot2)"
+        if ($DumpFrame) { Save-FrameDump "dump$m" }
+    }
+    if ($FsrSpecs.Count -gt 0) {
+        Remove-Item $fsrFile
+        Start-Sleep -Seconds 3
+        $fsrOff = Save-Snap 'fsr-off'
+        Start-Sleep -Milliseconds 700
+        $fsrOff2 = Save-Snap 'fsr-off-b'
+        "fsr off: fps: $(Read-Fps) | vs base $(Get-Diff $base $fsrOff) | stability $(Get-Diff $fsrOff $fsrOff2)"
+    }
+    if ($FinalFsr) { Set-Content -Path $fsrFile -Value $FinalFsr -NoNewline; "control file left: $FinalFsr" }
+    '--- ACUUpscale.log (tail)'
+    Get-Content (Join-Path $plugins 'ACUUpscale.log') -Tail 25 | ForEach-Object { if ($_.Length -gt 600) { $_.Substring(0, 600) + '...' } else { $_ } }
+    "OUT $OutDir"
 }
-if ($FsrSpecs.Count -gt 0) {
-    Remove-Item $fsrFile
-    Start-Sleep -Seconds 3
-    $fsrOff = Save-Snap 'fsr-off'
-    Start-Sleep -Milliseconds 700
-    $fsrOff2 = Save-Snap 'fsr-off-b'
-    "fsr off: fps: $(Read-Fps) | vs base $(Get-Diff $base $fsrOff) | stability $(Get-Diff $fsrOff $fsrOff2)"
+finally {
+    try {
+        if ($ollamaWasRunning) { & $ollamaToggle resume }
+    }
+    catch {
+        Write-Output "WARN: no se pudo reanudar Ollama: $($_.Exception.Message)"
+    }
 }
-'--- ACUUpscale.log (tail)'
-Get-Content (Join-Path $plugins 'ACUUpscale.log') -Tail 25 | ForEach-Object { if ($_.Length -gt 600) { $_.Substring(0, 600) + '...' } else { $_ } }
-"OUT $OutDir"

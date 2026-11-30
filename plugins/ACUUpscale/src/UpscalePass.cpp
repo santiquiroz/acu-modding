@@ -426,9 +426,7 @@ void RestoreComputeState(ID3D11DeviceContext* context, ComputeState& state)
 
 Matrix16 CurrentToPrevious(const Matrix16& current)
 {
-    const Matrix16 previous = g_pass.previousViewProjection.value_or(current);
-    const std::optional<Matrix16> inverse = Invert(current);
-    return inverse ? Multiply(previous, *inverse) : Matrix16{{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}};
+    return ::CurrentToPrevious(g_pass.previousViewProjection.value_or(current), current);
 }
 
 bool WriteParams(ID3D11DeviceContext* context, const Matrix16& currentToPrevious, PixelOffset jitter, const Options& options)

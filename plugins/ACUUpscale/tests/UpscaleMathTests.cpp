@@ -129,11 +129,161 @@ int TestMatrices()
     }
     return 0;
 }
+
+constexpr double kRenderWidth = 1760.0;
+constexpr double kRenderHeight = 990.0;
+
+std::array<double, 4> TransformVector(const Matrix16& matrix, double x, double y, double z, double w)
+{
+    const double v[4] = {x, y, z, w};
+    std::array<double, 4> result{};
+    for (int row = 0; row < 4; ++row)
+    {
+        double sum = 0.0;
+        for (int column = 0; column < 4; ++column)
+        {
+            sum += static_cast<double>(matrix.m[column * 4 + row]) * v[column];
+        }
+        result[row] = sum;
+    }
+    return result;
+}
+
+// Maps a current-frame pixel through a current-to-previous matrix (mirrors the motion shader).
+void MapToPrevious(const Matrix16& currentToPrevious, double px, double py, double depth, double& outX, double& outY)
+{
+    const double ndcX = px / kRenderWidth * 2.0 - 1.0;
+    const double ndcY = 1.0 - py / kRenderHeight * 2.0;
+    const double ndcZ = 1.0 - depth;
+    const std::array<double, 4> p = TransformVector(currentToPrevious, ndcX, ndcY, ndcZ, 1.0);
+    outX = (p[0] / p[3] + 1.0) / 2.0 * kRenderWidth;
+    outY = (1.0 - p[1] / p[3]) / 2.0 * kRenderHeight;
+}
+
+int TestCurrentToPreviousStatic()
+{
+    // Real logged matrix, column-major order as stored.
+    const Matrix16 vp{{0.4967732f, 0.4784184f, 0.9093661f, 0.9093459f, -1.26387f, 0.1879343f, 0.3574431f, 0.3574351f,
+        -5.97965e-05f, 2.358861f, -0.2129135f, -0.2129088f, -226.9844f, -320.1223f, -497.5636f, -497.4525f}};
+    const Matrix16 currentToPrevious = CurrentToPrevious(vp, vp);
+    constexpr double kPx[] = {0.0, 440.0, 880.0, 1320.0, 1759.0};
+    constexpr double kPy[] = {0.0, 495.0, 989.0};
+    constexpr double kDepths[] = {0.002, 0.005, 0.02, 0.05, 0.3};
+    for (double px : kPx)
+    {
+        for (double py : kPy)
+        {
+            for (double depth : kDepths)
+            {
+                double prevX = 0.0;
+                double prevY = 0.0;
+                MapToPrevious(currentToPrevious, px, py, depth, prevX, prevY);
+                if (!(std::fabs(prevX - px) <= 0.01 && std::fabs(prevY - py) <= 0.01))
+                {
+                    std::printf("static drift px=%f py=%f depth=%f -> (%f, %f)\n", px, py, depth, prevX, prevY);
+                    return Fail("static camera reprojection drifts");
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+int TestCurrentToPreviousMove()
+{
+    // Holder projection, row-major.
+    constexpr double kProj[4][4] = {
+        {1.357995, 0.0, 0.0, 0.0},
+        {0.0, 2.414214, 0.0, 0.0},
+        {0.0, 0.0, -1.000022, -0.1000022},
+        {0.0, 0.0, -1.0, 0.0},
+    };
+    constexpr double kEye[3] = {539.7778, 32.56768, 23.63939};
+    constexpr double kEyePrev[3] = {539.7778 + 0.05, 32.56768, 23.63939 + 0.02};
+    const double c = std::cos(0.4);
+    const double s = std::sin(0.4);
+    // Rotation about Y by 0.4 rad, row-major rows.
+    const double rot[3][3] = {{c, 0.0, s}, {0.0, 1.0, 0.0}, {-s, 0.0, c}};
+    const double rotT[3][3] = {{c, 0.0, -s}, {0.0, 1.0, 0.0}, {s, 0.0, c}};
+
+    const auto buildViewProjection = [&](const double eye[3])
+    {
+        double view[4][4] = {};
+        for (int row = 0; row < 3; ++row)
+        {
+            double t = 0.0;
+            for (int k = 0; k < 3; ++k)
+            {
+                view[row][k] = rot[row][k];
+                t += rot[row][k] * eye[k];
+            }
+            view[row][3] = -t;
+        }
+        view[3][3] = 1.0;
+        Matrix16 result{};
+        for (int row = 0; row < 4; ++row)
+        {
+            for (int column = 0; column < 4; ++column)
+            {
+                double sum = 0.0;
+                for (int k = 0; k < 4; ++k)
+                {
+                    sum += kProj[row][k] * view[k][column];
+                }
+                result.m[column * 4 + row] = static_cast<float>(sum);
+            }
+        }
+        return result;
+    };
+
+    const Matrix16 current = buildViewProjection(kEye);
+    const Matrix16 previous = buildViewProjection(kEyePrev);
+    const Matrix16 currentToPrevious = CurrentToPrevious(previous, current);
+    constexpr double kDistances[] = {1.0, 10.0, 100.0};
+    for (double dist : kDistances)
+    {
+        const double offsets[] = {-0.3 * dist, 0.0, 0.3 * dist};
+        for (double dx : offsets)
+        {
+            for (double dy : offsets)
+            {
+                // World point from camera-space (dx, dy, -dist).
+                const double cam[3] = {dx, dy, -dist};
+                double w[3] = {};
+                for (int row = 0; row < 3; ++row)
+                {
+                    double sum = kEye[row];
+                    for (int k = 0; k < 3; ++k)
+                    {
+                        sum += rotT[row][k] * cam[k];
+                    }
+                    w[row] = sum;
+                }
+                const std::array<double, 4> pc = TransformVector(current, w[0], w[1], w[2], 1.0);
+                const std::array<double, 4> pp = TransformVector(previous, w[0], w[1], w[2], 1.0);
+                const double curPx = (pc[0] / pc[3] + 1.0) / 2.0 * kRenderWidth;
+                const double curPy = (1.0 - pc[1] / pc[3]) / 2.0 * kRenderHeight;
+                const double curDepth = 1.0 - pc[2] / pc[3];
+                double mappedX = 0.0;
+                double mappedY = 0.0;
+                MapToPrevious(currentToPrevious, curPx, curPy, curDepth, mappedX, mappedY);
+                const double expX = (pp[0] / pp[3] + 1.0) / 2.0 * kRenderWidth;
+                const double expY = (1.0 - pp[1] / pp[3]) / 2.0 * kRenderHeight;
+                if (!(std::fabs(mappedX - expX) <= 0.02 && std::fabs(mappedY - expY) <= 0.02))
+                {
+                    std::printf("move mismatch dist=%f dx=%f dy=%f mapped=(%f, %f) expected=(%f, %f)\n", dist, dx, dy, mappedX, mappedY, expX, expY);
+                    return Fail("moving camera reprojection mismatch");
+                }
+            }
+        }
+    }
+    return 0;
+}
 }
 
 int main()
 {
-    if (TestParse() || TestHalton() || TestNeedsComposite() || TestMatrices())
+    if (TestParse() || TestHalton() || TestNeedsComposite() || TestMatrices() || TestCurrentToPreviousStatic() || TestCurrentToPreviousMove())
     {
         return 1;
     }

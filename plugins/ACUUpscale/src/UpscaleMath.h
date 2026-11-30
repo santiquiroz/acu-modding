@@ -18,4 +18,6 @@ bool NeedsComposite(unsigned renderWidth, unsigned renderHeight, unsigned displa
 // Matrix16 holds vmath's column-major storage: element (row, column) is m[column * 4 + row], points are columns.
 Matrix16 Multiply(const Matrix16& a, const Matrix16& b);
 std::optional<Matrix16> Invert(const Matrix16& matrix);
+// Previous-frame clip position of a current-frame clip position: previous * inverse(current).
+Matrix16 CurrentToPrevious(const Matrix16& previous, const Matrix16& current);
 std::array<float, 4> TransformPoint(const Matrix16& matrix, float x, float y, float z);

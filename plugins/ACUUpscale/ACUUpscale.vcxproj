@@ -115,6 +115,10 @@
     <ClCompile Include="src\D3D11VtableIndices.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
+    <ClCompile Include="src\CameraPatterns.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="src\MatrixHunt.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\pch.h" />
@@ -128,6 +132,8 @@
     <ClInclude Include="src\UpscalePass.h" />
     <ClInclude Include="src\SceneSize.h" />
     <ClInclude Include="src\D3D11VtableIndices.h" />
+    <ClInclude Include="src\CameraPatterns.h" />
+    <ClInclude Include="src\MatrixHunt.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

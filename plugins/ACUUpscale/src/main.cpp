@@ -3,6 +3,7 @@
 #include "CameraJitter.h"
 #include "FrameProbe.h"
 #include "FrameStats.h"
+#include "MatrixHunt.h"
 #include "SceneSize.h"
 #include "UpscalePass.h"
 
@@ -34,6 +35,7 @@ public:
         FrameProbe::Tick();
         UpscalePass::Tick();
         CameraJitter::Tick();
+        MatrixHunt::Tick();
     }
 
     void EveryFrameWhenMenuIsOpen() override

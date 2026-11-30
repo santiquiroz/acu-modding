@@ -27,6 +27,13 @@ if ($LASTEXITCODE -ne 0) { throw "Vtable indices tests: compilación falló ($LA
 & $vtableExe
 if ($LASTEXITCODE -ne 0) { throw "Vtable indices tests: fallaron ($LASTEXITCODE)" }
 
+$patternsExe = Join-Path $testsOut 'CameraPatternsTests.exe'
+$patternsObj = '/Fo' + $testsOut + '\'
+cl '/nologo' '/std:c++20' '/EHsc' '/W4' '/WX' ('/Fe' + $patternsExe) $patternsObj "$root\plugins\ACUUpscale\tests\CameraPatternsTests.cpp" "$root\plugins\ACUUpscale\src\CameraPatterns.cpp" "$root\plugins\ACUUpscale\src\ProbeFormat.cpp"
+if ($LASTEXITCODE -ne 0) { throw "CameraPatterns tests: compilación falló ($LASTEXITCODE)" }
+& $patternsExe
+if ($LASTEXITCODE -ne 0) { throw "CameraPatterns tests: fallaron ($LASTEXITCODE)" }
+
 msbuild "$root\plugins\ACUUpscale\ACUUpscale.vcxproj" '-nologo' '-v:minimal' '-m' `
     '-p:Configuration=Release' '-p:Platform=x64' '-p:PlatformToolset=v145'
 if ($LASTEXITCODE -ne 0) { throw "plugin: build falló ($LASTEXITCODE)" }

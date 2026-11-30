@@ -5,6 +5,7 @@ param(
     [switch]$Deploy,
     [switch]$NoRestart,
     [switch]$DumpFrame,
+    [switch]$Hunt,
     [int]$SettleSeconds = 20,
     [string]$OutDir = "C:\personal\acu-modding\screenshots\upscale-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
 )
@@ -103,6 +104,21 @@ if ($Deploy -and -not $NoRestart) {
 if ($AaMode -ge 0) { Set-AaMode $AaMode; "AA=$AaMode" }
 if (-not ($NoRestart -and $running) -and -not (Start-AcuInGame)) { 'NO_GAMEPLAY'; exit 2 }
 Start-Sleep -Seconds $SettleSeconds
+if ($Hunt) {
+    $logFile = Join-Path $plugins 'ACUUpscale.log'
+    $before = if (Test-Path $logFile) { @(Get-Content $logFile).Count } else { 0 }
+    Set-Content -Path (Join-Path $plugins 'ACUUpscale-hunt.txt') -Value '' -NoNewline
+    $deadline = (Get-Date).AddSeconds(30)
+    $done = $false
+    while ((Get-Date) -lt $deadline) {
+        if ((Test-Path $logFile) -and ((Get-Content $logFile | Select-Object -Skip $before) -match 'hunt: done')) { $done = $true; break }
+        Start-Sleep -Milliseconds 500
+    }
+    if (Test-Path $logFile) { Get-Content $logFile | Select-Object -Skip $before | Where-Object { $_ -match 'hunt:' } }
+    if (-not $done) { 'HUNT TIMEOUT'; exit 3 }
+    "OUT $OutDir"
+    exit 0
+}
 1..3 | ForEach-Object { "fps: $(Read-Fps)" }
 $base = Save-Snap 'base'
 $n = 0

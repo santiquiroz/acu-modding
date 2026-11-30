@@ -19,6 +19,8 @@ int main()
     if (Map != 14) return Fail("Map");
     if (Unmap != 15) return Fail("Unmap");
     if (OMSetRenderTargets != 33) return Fail("OMSetRenderTargets");
+    if (DrawIndexedInstancedIndirect != 39) return Fail("DrawIndexedInstancedIndirect");
+    if (DrawInstancedIndirect != 40) return Fail("DrawInstancedIndirect");
     if (Dispatch != 41) return Fail("Dispatch");
     if (RSSetViewports != 44) return Fail("RSSetViewports");
     if (ClearRenderTargetView != 50) return Fail("ClearRenderTargetView");

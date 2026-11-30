@@ -14,6 +14,8 @@ extern const size_t Unmap;
 extern const size_t PSSetConstantBuffers;
 extern const size_t DrawIndexedInstanced;
 extern const size_t DrawInstanced;
+extern const size_t DrawIndexedInstancedIndirect;
+extern const size_t DrawInstancedIndirect;
 extern const size_t OMSetRenderTargets;
 extern const size_t OMSetRenderTargetsAndUnorderedAccessViews;
 extern const size_t Dispatch;

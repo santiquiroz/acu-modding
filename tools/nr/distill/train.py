@@ -393,11 +393,16 @@ def eval_and_save(out, student, teacher, holdout, device, controls, opt, scaler,
     return new_best
 
 
+def stop_requested(out) -> bool:
+    return (Path(out) / "stop").exists()
+
+
 def run(args):
     trainable.enable_training()
     device = torch.device("cuda")
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
+    (out / "stop").unlink(missing_ok=True)
     train_paths, holdout_paths = split_holdout(list_frames(args.frames))
     assert train_paths, "no training frames"
     assert args.eval_every >= 1, "--eval-every must be at least 1"
@@ -490,6 +495,11 @@ def run(args):
                 best = eval_and_save(out, student, teacher, holdout_paths, device, controls, opt,
                                      scaler, completed, best, sizes, lr_scale)
                 last_eval = completed
+            if stop_requested(out):
+                save_checkpoint(out / "last.pt", student, opt, scaler, completed, best, lr_scale)
+                (out / "stop").unlink(missing_ok=True)
+                print(f"stopped on request at step {completed}", flush=True)
+                return
     except (KeyboardInterrupt, Exception):
         save_checkpoint(out / "last.pt", student, opt, scaler, completed, best, lr_scale)
         raise

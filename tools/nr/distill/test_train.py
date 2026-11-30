@@ -1,6 +1,7 @@
 """Tests for segments.py, run_range and the train/export round trip. Plain asserts, prints OK. Synthetic weights, 320x320 frames, CPU only."""
 import math
 import sys
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
@@ -9,7 +10,7 @@ import numpy as np
 import torch
 
 from tools.nr.distill import payload_codec, segments, trainable
-from tools.nr.distill.train import is_game_frame, load_init_params, next_best, parse_args, pick_frame, restore, snapshot, summarize_eval, train_step
+from tools.nr.distill.train import is_game_frame, load_init_params, next_best, parse_args, pick_frame, restore, snapshot, stop_requested, summarize_eval, train_step
 from tools.nr.small_from_ht import SMALL_FROM_HT
 from dlssnr import extract
 from dlssnr import io as dlssnr_io
@@ -363,6 +364,13 @@ def test_summarize_eval():
     assert plain[1] == plain[0]
 
 
+def test_stop_requested():
+    tmp = Path(tempfile.mkdtemp())
+    assert not stop_requested(tmp)
+    (tmp / "stop").write_text("")
+    assert stop_requested(tmp)
+
+
 if __name__ == "__main__":
     test_segments_cover()
     print("segments_cover OK", flush=True)
@@ -390,4 +398,6 @@ if __name__ == "__main__":
     print("pick_frame OK", flush=True)
     test_summarize_eval()
     print("summarize_eval OK", flush=True)
+    test_stop_requested()
+    print("stop_requested OK", flush=True)
     print("OK")

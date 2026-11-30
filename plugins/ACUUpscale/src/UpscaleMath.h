@@ -14,6 +14,7 @@ float Halton(uint32_t index, uint32_t base);
 uint32_t JitterPhaseCount(uint32_t renderWidth, uint32_t outputWidth);
 PixelOffset HaltonJitter(uint32_t frameIndex, uint32_t phaseCount);
 bool NeedsComposite(unsigned renderWidth, unsigned renderHeight, unsigned displayWidth, unsigned displayHeight);
+bool IsRenderScaleTarget(unsigned width, unsigned height, unsigned renderWidth, unsigned renderHeight);
 
 // Matrix16 holds vmath's column-major storage: element (row, column) is m[column * 4 + row], points are columns.
 Matrix16 Multiply(const Matrix16& a, const Matrix16& b);

@@ -108,6 +108,29 @@ int TestNeedsComposite()
     return 0;
 }
 
+int TestRenderScaleTarget()
+{
+    if (!IsRenderScaleTarget(1760, 990, 1760, 990) || !IsRenderScaleTarget(880, 495, 1760, 990)
+        || !IsRenderScaleTarget(440, 247, 1760, 990) || !IsRenderScaleTarget(220, 123, 1760, 990))
+    {
+        return Fail("render scale target accepts render size and fractions");
+    }
+    if (IsRenderScaleTarget(110, 61, 1760, 990))
+    {
+        return Fail("render scale target rejects k=4");
+    }
+    if (IsRenderScaleTarget(512, 256, 1760, 990) || IsRenderScaleTarget(1024, 512, 1760, 990) || IsRenderScaleTarget(1, 1, 1760, 990)
+        || IsRenderScaleTarget(8, 8, 1760, 990) || IsRenderScaleTarget(2560, 1440, 1760, 990) || IsRenderScaleTarget(880, 494, 1760, 990))
+    {
+        return Fail("render scale target rejects non-fraction sizes");
+    }
+    if (IsRenderScaleTarget(1760, 990, 0, 0) || IsRenderScaleTarget(0, 0, 0, 0))
+    {
+        return Fail("render scale target rejects zero render size");
+    }
+    return 0;
+}
+
 int TestMatrices()
 {
     const Matrix16 m{{2.0f, 0.0f, 0.0f, 0.0f, 0.0f, 3.0f, 0.0f, 0.0f, 1.0f, 0.5f, 4.0f, 1.0f, 5.0f, -2.0f, 0.25f, 1.0f}};
@@ -283,7 +306,7 @@ int TestCurrentToPreviousMove()
 
 int main()
 {
-    if (TestParse() || TestHalton() || TestNeedsComposite() || TestMatrices() || TestCurrentToPreviousStatic() || TestCurrentToPreviousMove())
+    if (TestParse() || TestHalton() || TestNeedsComposite() || TestRenderScaleTarget() || TestMatrices() || TestCurrentToPreviousStatic() || TestCurrentToPreviousMove())
     {
         return 1;
     }

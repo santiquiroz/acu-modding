@@ -147,6 +147,22 @@ bool NeedsComposite(unsigned renderWidth, unsigned renderHeight, unsigned displa
     return renderWidth != displayWidth || renderHeight != displayHeight;
 }
 
+bool IsRenderScaleTarget(unsigned width, unsigned height, unsigned renderWidth, unsigned renderHeight)
+{
+    if (renderWidth == 0 || renderHeight == 0)
+    {
+        return false;
+    }
+    for (unsigned k = 0; k <= 3; ++k)
+    {
+        if (width == (renderWidth >> k) && height == (renderHeight >> k))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
 PixelOffset HaltonJitter(uint32_t frameIndex, uint32_t phaseCount)
 {
     const uint32_t index = frameIndex % (phaseCount ? phaseCount : 1) + 1;

@@ -71,6 +71,7 @@ struct SharedJitter
     bool sceneEvaluated = false;
     int lateUploads = 0;
     int lateLists = 0;
+    std::map<std::string, int> skippedTargets, jitteredTargets;
 };
 
 enum Reason { kImmediate, kViewportSize, kNoDepth, kDepthSize, kDepthMultisampled, kSingleTarget, kScene };
@@ -108,6 +109,31 @@ void CallRSSetViewports(ID3D11DeviceContext* self, UINT count, const D3D11_VIEWP
 bool IsRenderSize(UINT width, UINT height, const Jitter& jitter)
 {
     return width == jitter.renderWidth && height == jitter.renderHeight;
+}
+
+// Render-size check for camera uploads, keyed on the bound render target (not the viewport or depth).
+// Called with g_shared.mutex already held; must not lock.
+bool IsRenderSizeTarget(ID3D11DeviceContext* context, UINT renderWidth, UINT renderHeight, std::string& label)
+{
+    ComPtr<ID3D11RenderTargetView> rtv;
+    context->OMGetRenderTargets(1, &rtv, nullptr);
+    if (!rtv)
+    {
+        label = "none";
+        return true;
+    }
+    ComPtr<ID3D11Resource> resource;
+    rtv->GetResource(&resource);
+    ComPtr<ID3D11Texture2D> texture;
+    if (!resource || FAILED(resource.As(&texture)))
+    {
+        label = "other";
+        return true;
+    }
+    D3D11_TEXTURE2D_DESC desc{};
+    texture->GetDesc(&desc);
+    label = std::to_string(desc.Width) + "x" + std::to_string(desc.Height) + "s" + std::to_string(desc.SampleDesc.Count);
+    return IsRenderScaleTarget(desc.Width, desc.Height, renderWidth, renderHeight);
 }
 
 Reason ClassifyDepth(ID3D11DeviceContext* self, const Jitter& jitter)
@@ -432,6 +458,23 @@ void LogJitteredPasses()
     }
     line += "; after the upscale: " + std::to_string(g_shared.lateUploads) + " immediate camera uploads left unjittered, "
         + std::to_string(g_shared.lateLists) + " jittered command lists executed";
+    const auto formatTargets = [](const std::map<std::string, int>& targets) {
+        std::string text = "{";
+        bool first = true;
+        for (const auto& [label, count] : targets)
+        {
+            if (!first)
+            {
+                text += ", ";
+            }
+            first = false;
+            text += label + " " + std::to_string(count);
+        }
+        text += "}";
+        return text;
+    };
+    line += "; camera uploads by target: jittered " + formatTargets(g_shared.jitteredTargets) + " skipped "
+        + formatTargets(g_shared.skippedTargets);
     Log(line);
     if (g_shared.signatures != g_shared.loggedSignatures)
     {
@@ -450,6 +493,8 @@ void LogJitteredPasses()
     g_shared.mixedFrames = 0;
     g_shared.lateUploads = 0;
     g_shared.lateLists = 0;
+    g_shared.jitteredTargets.clear();
+    g_shared.skippedTargets.clear();
 }
 
 void PollSpec()
@@ -498,6 +543,13 @@ std::optional<ClipOffset> OffsetForCameraUpload(ID3D11DeviceContext* context)
         ++g_shared.lateUploads;
         return std::nullopt;
     }
+    std::string targetLabel;
+    if (!IsRenderSizeTarget(context, g_shared.jitter.renderWidth, g_shared.jitter.renderHeight, targetLabel))
+    {
+        ++g_shared.skippedTargets[targetLabel];
+        return std::nullopt;
+    }
+    ++g_shared.jitteredTargets[targetLabel];
     const PixelOffset jitter{g_shared.jitter.x, g_shared.jitter.y};
     if (context == g_immediate)
     {

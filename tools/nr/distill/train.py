@@ -312,6 +312,14 @@ def load_params(student, ckpt):
             student.params[safe].copy_(value)
 
 
+def load_init_params(student, ckpt):
+    saved = ckpt["params"]
+    assert saved and set(saved) <= set(student.params), "checkpoint has parameters this network does not have"
+    with torch.no_grad():
+        for key, value in saved.items():
+            student.params[key].copy_(value)
+
+
 def load_checkpoint(student, opt, scaler, path):
     ckpt = torch.load(path, map_location="cpu")
     load_params(student, ckpt)
@@ -377,7 +385,7 @@ def run(args):
     scaler = torch.amp.GradScaler("cpu", init_scale=trainable.LOSS_SCALE, growth_interval=200)
     completed, best, lr_scale = 0, float("-inf"), 1.0
     if args.resume is None and Path(args.init).suffix == ".pt":
-        load_params(student, torch.load(args.init, map_location="cpu"))
+        load_init_params(student, torch.load(args.init, map_location="cpu"))
     if args.resume is not None:
         completed, best, lr_scale = load_checkpoint(student, opt, scaler, args.resume)
     good = snapshot(student, opt, scaler)

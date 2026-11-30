@@ -9,7 +9,7 @@ import numpy as np
 import torch
 
 from tools.nr.distill import payload_codec, segments, trainable
-from tools.nr.distill.train import next_best, restore, snapshot, train_step
+from tools.nr.distill.train import load_init_params, next_best, restore, snapshot, train_step
 from tools.nr.small_from_ht import SMALL_FROM_HT
 from dlssnr import extract
 from dlssnr import io as dlssnr_io
@@ -269,6 +269,42 @@ def test_snapshot_restore():
     assert torch.equal(opt.state_dict()["state"][0]["exp_avg"], want_avg)
 
 
+def _toy_student():
+    holder = type("S", (), {})()
+    holder.params = {"a": torch.nn.Parameter(torch.zeros(3)),
+                     "b": torch.nn.Parameter(torch.zeros(2))}
+    return holder
+
+
+def _check_init_copy():
+    student = _toy_student()
+    load_init_params(student, {"params": {"a": torch.ones(3)}})
+    assert torch.equal(student.params["a"].detach().cpu(), torch.ones(3))
+    assert torch.equal(student.params["b"].detach().cpu(), torch.zeros(2))
+
+
+def _check_init_extra():
+    try:
+        load_init_params(_toy_student(), {"params": {"a": torch.ones(3), "c": torch.ones(1)}})
+    except AssertionError:
+        return
+    raise AssertionError("extra key did not raise")
+
+
+def _check_init_empty():
+    try:
+        load_init_params(_toy_student(), {"params": {}})
+    except AssertionError:
+        return
+    raise AssertionError("empty params did not raise")
+
+
+def test_init_subset():
+    _check_init_copy()
+    _check_init_extra()
+    _check_init_empty()
+
+
 if __name__ == "__main__":
     test_segments_cover()
     print("segments_cover OK", flush=True)
@@ -286,4 +322,6 @@ if __name__ == "__main__":
     print("train_step OK", flush=True)
     test_snapshot_restore()
     print("snapshot OK", flush=True)
+    test_init_subset()
+    print("init_subset OK", flush=True)
     print("OK")

@@ -1,0 +1,51 @@
+diff --git a/linux/src/core/nrvk.hpp b/linux/src/core/nrvk.hpp
+index 5044515..7836804 100644
+--- a/linux/src/core/nrvk.hpp
++++ b/linux/src/core/nrvk.hpp
+@@ -106,6 +106,10 @@ struct Context {
+     float timestamp_period{};
+     std::string gpu_name, driver_name;
+     bool device_local_host_visible = false;
++    std::vector<const char*> extra_extensions;
++    bool timeline_semaphore = false;
++    bool want_luid = false;
++    uint8_t luid[VK_LUID_SIZE]{};
+     // A queue borrowed from a host API (vkd3d-proton, DXVK) is externally
+     // synchronised by that API's own lock. When set, the lock is taken around
+     // each submit and nothing else, so a build that spends seconds compiling
+@@ -137,9 +141,16 @@ struct Context {
+         for (uint32_t i = 0; i < count; ++i) {
+             VkPhysicalDeviceProperties p;
+             vkGetPhysicalDeviceProperties(devices[i], &p);
+-            const bool want = forced ? (i == uint32_t(atoi(forced)))
+-                                     : (p.vendorID == 0x1002 && (NR_ARCH_RDNA3 ? p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU
+-                                                                   : p.deviceID == 0x7550));
++            bool want = forced ? (i == uint32_t(atoi(forced)))
++                               : (p.vendorID == 0x1002 && (NR_ARCH_RDNA3 ? p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU
++                                                             : p.deviceID == 0x7550));
++            if (!forced && want_luid) {
++                VkPhysicalDeviceIDProperties id{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES};
++                VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
++                p2.pNext = &id;
++                vkGetPhysicalDeviceProperties2(devices[i], &p2);
++                want = id.deviceLUIDValid && std::memcmp(id.deviceLUID, luid, VK_LUID_SIZE) == 0;
++            }
+             if (!want) continue;
+             if (physical) throw std::runtime_error("more than one candidate GPU; set NR_GPU");
+             physical = devices[i];
+@@ -184,6 +195,7 @@ struct Context {
+         f12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+         f12.storageBuffer8BitAccess = VK_TRUE; f12.shaderFloat16 = VK_TRUE;
+         f12.shaderInt8 = VK_TRUE; f12.vulkanMemoryModel = VK_TRUE;
++        f12.timelineSemaphore = timeline_semaphore ? VK_TRUE : VK_FALSE;
+         f13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
+         f13.subgroupSizeControl = VK_TRUE;
+         // Core in 1.3 and still an opt-in feature: without it
+@@ -269,6 +281,7 @@ struct Context {
+                 pipeline_robustness = true;
+             }
+         }
++        ext_list.insert(ext_list.end(), extra_extensions.begin(), extra_extensions.end());
+         di.enabledExtensionCount = uint32_t(ext_list.size()); di.ppEnabledExtensionNames = ext_list.data();
+ #if NR_INT4
+         // int4 mixed: pipeline binaries for the int4 pipelines (Kernel::create rewrites their WMMA opcode in a

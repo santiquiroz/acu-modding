@@ -1,0 +1,18 @@
+#version 450
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(rgba8, binding = 0) uniform image2D colour;
+layout(binding = 1) uniform sampler2D netOut;
+layout(binding = 2) uniform sampler2D netIn;
+layout(push_constant) uniform Push {
+    uvec2 size;
+    vec2 invSize;
+} pc;
+void main() {
+    uvec2 p = gl_GlobalInvocationID.xy;
+    if (p.x >= pc.size.x || p.y >= pc.size.y)
+        return;
+    vec2 uv = (vec2(p) + 0.5) * pc.invSize;
+    vec4 c = imageLoad(colour, ivec2(p));
+    c.rgb = clamp(c.rgb + texture(netOut, uv).rgb - texture(netIn, uv).rgb, 0.0, 1.0);
+    imageStore(colour, ivec2(p), c);
+}

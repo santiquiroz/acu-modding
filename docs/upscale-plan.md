@@ -150,7 +150,8 @@ necesita ~60 fps de base.
 La resolución la manda `<RESOLUTION Width= Height=>` de `GFXSettings.ACU.xml` (tiene que ser un modo de su
 lista, p. ej. 1760x990) y solo se respeta con `ACU.ini` `WindowMode=1`; con `Stretching=1` el motor dibuja la
 escena y la UI a esa resolución y el swapchain sigue en 2560x1440. El motor lo presenta mal (franja central
-aplastada, resto negro). `docs/contract-internal-resolution.md`:
+aplastada, resto negro): es el bug conocido del modo sin bordes con 3 monitores, que dibuja como 48:9 en el tercio
+central. `docs/contract-internal-resolution.md`:
 - FSR escala de la escena (R) al swapchain (D) cuando R < D (`UpscaleMath::NeedsComposite`); la fase Halton
   usa `JitterPhaseCount(R, D)`.
 - `UpscaleComposite`: al bindear el back buffer (pasada 186) copia la textura 5, que ya tiene la UI. En el `Tick`

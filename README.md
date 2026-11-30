@@ -82,7 +82,7 @@ Qué hace: copia el color de la escena antes de la UI, el depth y unos vectores 
 | FSR 4.1 AA nativo | ~55 |
 | MSAA 4x del juego (AA=3) | ~43 |
 
-El menú escribe `ACUFixes\plugins\ACUUpscale-fsr.txt` (`on sharp=0.5`; sin archivo = apagado). Más opciones en el mismo archivo: `jitter` (Halton por constant buffer), `present12`, `framegen`, `hudless`, y de diagnóstico `noreverse`, `nomotion`, `srgbflag`, `evalcamera`, `noapply`. Las DLL de FidelityFX van en `plugins\ACUUpscale-fidelityfx\` porque el cargador de ACUFixes ofrece como plugin toda DLL de `plugins\`.
+El menú escribe `ACUFixes\plugins\ACUUpscale-fsr.txt` (`on sharp=0.5`; sin archivo = apagado). Más opciones en el mismo archivo: `jitter` (Halton por constant buffer), `present12`, `framegen`, `hudless`, y de diagnóstico `noreverse`, `nomotion`, `srgbflag`, `evalcamera`, `noapply`, `ui_gain=<x>` (ganancia de la máscara de UI, 64 por defecto; 0 = FSR en todas partes, UI incluida) y `uimask` (muestra la máscara en gris en vez de la imagen). Las DLL de FidelityFX van en `plugins\ACUUpscale-fidelityfx\` porque el cargador de ACUFixes ofrece como plugin toda DLL de `plugins\`.
 
 Frame generation (`framegen`, mejor con `hudless`): el plugin presenta cada cuadro desde un swapchain D3D12 propio en una ventana hija del juego (`present12`) y ese swapchain es el de frame generation de FidelityFX, alimentado con el depth, los vectores y la escena sin UI de FSR. Medido a 1440p: el juego baja de ~47 a ~40 fps y se presentan ~80 por segundo (el monitor del juego va a 75 Hz). Requiere FSR activo. Alternativa sin el plugin: AFMF 2 del driver (Adrenalin → Juegos → ACU).
 
@@ -99,9 +99,9 @@ Resolución interna (escalado real): en `GFXSettings.ACU.xml` poner `<RESOLUTION
 
 La red corre siempre a 960x540 (en este driver el runtime da basura a 1280x720 y otros tamaños; 960x540 es determinista). El plugin suma el delta (salida − entrada) reescalado a la resolución interna, con fuerza 0.49 + 0.52 × 960 / ancho.
 
-Asíncrona: la red corre como job en una cola de cómputo aparte; cada cuadro solo acumula movimiento, toma una foto cuando lanza un job y aplica el último resultado listo reproyectado. El resultado tiene ~2 cuadros de latencia. `nr_reuse=N` (N ≥ 2) lanza como mucho un job cada N cuadros; 0/1 lanza apenas termina el anterior (en la práctica cada 2). `nr_int=<0..2>` escala la fuerza (1 por defecto).
+Asíncrona: la red corre como job en una cola de cómputo aparte; cada cuadro solo acumula movimiento, toma una foto cuando lanza un job y aplica el último resultado listo reproyectado. El resultado tiene ~2 cuadros de latencia. `nr_reuse=N` (N ≥ 2) lanza como mucho un job cada N cuadros; 0/1 lanza apenas termina el anterior (en la práctica cada 2). `nr_int=<0..2>` escala la fuerza (1 por defecto). `nr_jit=<x>` compensa el jitter al reutilizar el editado de la red (1 por defecto; 0 apagado, -1 invertido; knob de medición).
 
-Opciones en `ACUUpscale-fsr.txt`: `nr`, `nr_reuse=N`, `nr_int=X`; el menú (Insert) tiene la casilla y los sliders. Lo instalado por defecto: interna 1760x990 (`WindowMode=1`, `Stretching=1`) y `on jitter framegen hudless nr nr_reuse=3`.
+Opciones en `ACUUpscale-fsr.txt`: `nr`, `nr_reuse=N`, `nr_int=X`, `nr_jit=X`; el menú (Insert) tiene la casilla y los sliders. Lo instalado por defecto: interna 1760x990 (`WindowMode=1`, `Stretching=1`) y `on jitter framegen hudless nr nr_reuse=3`.
 
 Medido 2026-11-30 (RX 7800 XT, salida 2560x1440, fps de juego; con frame generation se presenta el doble):
 

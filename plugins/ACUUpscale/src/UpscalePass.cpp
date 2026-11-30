@@ -22,6 +22,7 @@
 #include <mutex>
 #include <set>
 #include <sstream>
+#include <string_view>
 
 #include "Common_Plugins/Common_PluginSide.h"
 
@@ -100,6 +101,9 @@ struct Options
     bool neural = false;
     int neuralReuse = 0;
     float neuralIntensity = 1.0f;
+    float neuralJitter = 1.0f;
+    float uiGain = 64.0f;
+    bool uiMask = false;
 };
 
 struct MotionParams
@@ -610,6 +614,8 @@ FsrBridge::Frame BuildFrame(PixelOffset jitter, const Options& options)
     frame.neural = options.neural;
     frame.neuralReuse = options.neuralReuse;
     frame.neuralIntensity = options.neuralIntensity;
+    frame.nrJitterX = jitter.x * options.neuralJitter;
+    frame.nrJitterY = jitter.y * options.neuralJitter;
     return frame;
 }
 
@@ -675,6 +681,7 @@ void Evaluate(ID3D11DeviceContext* context)
     {
         if (g_pass.composite)
         {
+            UpscaleComposite::SetMaskOptions(options.uiGain, options.uiMask);
             UpscaleComposite::Arm(g_pass.upscaled.Get(), g_pass.inputCopy.Get(), g_pass.sceneColor.Get());
         }
         else
@@ -738,18 +745,17 @@ bool InstallHooks()
         && WriteVtableSlot(vtable, D::ClearRenderTargetView, reinterpret_cast<void*>(&HookClearRenderTargetView));
 }
 
-// "sharp=0.4" turns on FSR's sharpening pass with that strength (0..1).
-float SharpnessOption(const std::set<std::string>& words)
+// "sharp=0.4" style tokens: the clamped number after the prefix, or the fallback when the token is absent.
+float FloatOption(const std::set<std::string>& words, std::string_view prefix, float low, float high, float fallback)
 {
-    constexpr char kPrefix[] = "sharp=";
     for (const std::string& word : words)
     {
-        if (word.rfind(kPrefix, 0) == 0)
+        if (word.rfind(prefix, 0) == 0)
         {
-            return std::clamp(std::strtof(word.c_str() + sizeof(kPrefix) - 1, nullptr), 0.0f, 1.0f);
+            return std::clamp(std::strtof(word.c_str() + prefix.size(), nullptr), low, high);
         }
     }
-    return kDefaultSharpness;
+    return fallback;
 }
 
 int NeuralReuseOption(const std::set<std::string>& words)
@@ -764,19 +770,6 @@ int NeuralReuseOption(const std::set<std::string>& words)
         }
     }
     return 0;
-}
-
-float NeuralIntensityOption(const std::set<std::string>& words)
-{
-    constexpr char kPrefix[] = "nr_int=";
-    for (const std::string& word : words)
-    {
-        if (word.rfind(kPrefix, 0) == 0)
-        {
-            return std::clamp(std::strtof(word.c_str() + sizeof(kPrefix) - 1, nullptr), 0.0f, 2.0f);
-        }
-    }
-    return 1.0f;
 }
 
 std::optional<Options> ReadControlFile()
@@ -802,11 +795,14 @@ std::optional<Options> ReadControlFile()
     options.present12 = words.count("present12") > 0;
     options.framegen = words.count("framegen") > 0;
     options.hudless = words.count("hudless") > 0;
-    options.sharpness = SharpnessOption(words);
+    options.sharpness = FloatOption(words, "sharp=", 0.0f, 1.0f, kDefaultSharpness);
     options.apply = !words.count("noapply");
     options.neural = words.count("nr") > 0;
     options.neuralReuse = NeuralReuseOption(words);
-    options.neuralIntensity = NeuralIntensityOption(words);
+    options.neuralIntensity = FloatOption(words, "nr_int=", 0.0f, 2.0f, 1.0f);
+    options.neuralJitter = FloatOption(words, "nr_jit=", -2.0f, 2.0f, 1.0f);
+    options.uiGain = FloatOption(words, "ui_gain=", 0.0f, 1024.0f, 64.0f);
+    options.uiMask = words.count("uimask") > 0;
     return options;
 }
 
@@ -823,7 +819,9 @@ std::string Describe(const Options& options)
         + (options.hudless ? " hudless" : "") + (options.apply ? "" : " not-applied")
         + (options.sharpness > 0.0f ? " sharpness " + std::to_string(options.sharpness) : "")
         + (options.neural ? " nr" : "") + (options.neuralReuse >= 2 ? " nr-reuse " + std::to_string(options.neuralReuse) : "")
-        + (options.neural ? " nr-intensity " + std::to_string(options.neuralIntensity) : "");
+        + (options.neural ? " nr-intensity " + std::to_string(options.neuralIntensity) : "")
+        + (options.neural ? " nr-jitter " + std::to_string(options.neuralJitter) : "")
+        + (options.uiGain != 64.0f ? " ui-gain " + std::to_string(options.uiGain) : "") + (options.uiMask ? " ui-mask" : "");
 }
 
 void PollFrameDumpTrigger()
@@ -848,7 +846,8 @@ void PollControlFile()
         || options.apply != g_options.apply || options.present12 != g_options.present12 || options.framegen != g_options.framegen
         || options.hudless != g_options.hudless || options.sharpness != g_options.sharpness
         || options.neural != g_options.neural || options.neuralReuse != g_options.neuralReuse
-        || options.neuralIntensity != g_options.neuralIntensity;
+        || options.neuralIntensity != g_options.neuralIntensity || options.neuralJitter != g_options.neuralJitter
+        || options.uiGain != g_options.uiGain || options.uiMask != g_options.uiMask;
     if (changed)
     {
         Log("upscale: " + Describe(options));

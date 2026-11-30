@@ -131,6 +131,8 @@ struct AcuNr {
     VkDescriptorSet snapSet[2][2]{};
     int applied = -1;
     uint64_t appliedJob = 0;
+    float slotJitterX[2] = {};
+    float slotJitterY[2] = {};
     bool jobInFlight = false;
     int jobSlot = 0;
     uint64_t jobTarget = 0;
@@ -563,6 +565,8 @@ struct ApplyPush {
     uint32_t w, h;
     float invW, invH;
     float strength;
+    float pad;
+    float jitterDeltaU, jitterDeltaV;
 };
 
 struct SnapPush {
@@ -984,13 +988,14 @@ void clear_slot_motion(AcuNr* nr, VkCommandBuffer cmd, int p) {
     vkCmdClearColorImage(cmd, nr->acc[p][nr->pp[p]].handle, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &range);
 }
 
-void record_apply(AcuNr* nr, VkCommandBuffer cmd) {
+void record_apply(AcuNr* nr, VkCommandBuffer cmd, const AcuNrFrame* frame) {
     int s = nr->applied;
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, nr->applyPipeline);
     VkDescriptorSet set = nr->applySet[s][nr->pp[s]];
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, nr->applyPipelineLayout, 0, 1, &set, 0, nullptr);
     ApplyPush push{nr->width, nr->height, 1.0f / float(nr->width), 1.0f / float(nr->height),
-        edit_strength(nr->netW, nr->width)};
+        edit_strength(nr->netW, nr->width), 0.0f, (nr->slotJitterX[s] - frame->jitterX) / float(nr->width),
+        (nr->slotJitterY[s] - frame->jitterY) / float(nr->height)};
     vkCmdPushConstants(cmd, nr->applyPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
     vkCmdDispatch(cmd, (nr->width + 7) / 8, (nr->height + 7) / 8, 1);
 }
@@ -1594,12 +1599,14 @@ int acu_nr_run(AcuNr* nr, const AcuNrFrame* frame) {
         }
         if (launch) {
             record_snapshot(nr, cmd, p, hasHistory ? 1u : 0u);
+            nr->slotJitterX[p] = frame->jitterX;
+            nr->slotJitterY[p] = frame->jitterY;
             mem_barrier(cmd);
             clear_slot_motion(nr, cmd, p);
             mem_barrier(cmd);
         }
         if (nr->applied != -1)
-            record_apply(nr, cmd);
+            record_apply(nr, cmd, frame);
     } catch (const std::exception& e) {
         fail_nr(nr, e.what());
         return 0;

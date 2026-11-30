@@ -533,6 +533,8 @@ bool RunOnGpu(ID3D11DeviceContext* immediate, const FsrBridge::Frame& frame)
         nrFrame.depthInverted = frame.depthInverted ? 1 : 0;
         nrFrame.reset = frame.reset ? 1 : 0;
         nrFrame.intensity = frame.neuralIntensity;
+        nrFrame.jitterX = frame.nrJitterX;
+        nrFrame.jitterY = frame.nrJitterY;
         g.nrRun(g.nr, &nrFrame);
     }
     if (!RecordDispatch(frame))

@@ -28,7 +28,7 @@ cbuffer Params : register(b0)
 {
     float2 invDisplay;
     float maskGain;
-    float pad;
+    float showMask;
 };
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID)
@@ -38,7 +38,7 @@ void main(uint3 id : SV_DispatchThreadID)
     float4 pre = WithoutUi.SampleLevel(LinearClamp, uv, 0);
     float3 delta = abs(post.rgb - pre.rgb);
     float mask = saturate(max(delta.r, max(delta.g, delta.b)) * maskGain);
-    Composite[id.xy] = float4(lerp(Upscaled[id.xy].rgb, post.rgb, mask), 1.0);
+    Composite[id.xy] = showMask > 0.5 ? float4(mask, mask, mask, 1.0) : float4(lerp(Upscaled[id.xy].rgb, post.rgb, mask), 1.0);
 }
 )";
 
@@ -46,7 +46,7 @@ struct CompositeParams
 {
     float invDisplay[2];
     float maskGain;
-    float pad;
+    float showMask;
 };
 
 struct SavedCompute
@@ -79,6 +79,8 @@ struct Composite
     UINT displayHeight = 0;
     bool armed = false;
     bool copied = false;
+    float maskGain = kMaskGain;
+    bool showMask = false;
     std::string status = "off";
     std::string lastLogged;
 };
@@ -312,7 +314,8 @@ bool WriteConstants(ID3D11DeviceContext* context)
     CompositeParams params{};
     params.invDisplay[0] = 1.0f / static_cast<float>(g_composite.displayWidth);
     params.invDisplay[1] = 1.0f / static_cast<float>(g_composite.displayHeight);
-    params.maskGain = kMaskGain;
+    params.maskGain = g_composite.maskGain;
+    params.showMask = g_composite.showMask ? 1.0f : 0.0f;
     std::memcpy(mapped.pData, &params, sizeof(params));
     context->Unmap(g_composite.constants.Get(), 0);
     return true;
@@ -385,6 +388,12 @@ void MarkComposing()
 
 namespace UpscaleComposite
 {
+void SetMaskOptions(float gain, bool showMask)
+{
+    g_composite.maskGain = gain;
+    g_composite.showMask = showMask;
+}
+
 void Arm(ID3D11Texture2D* upscaled, ID3D11Texture2D* preUi, ID3D11Texture2D* sceneColor)
 {
     g_composite.armed = false;

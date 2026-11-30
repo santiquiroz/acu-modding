@@ -51,6 +51,8 @@ typedef struct AcuNrFrame
     int32_t depthInverted;       /* reversed Z: nearest is the largest value */
     int32_t reset;               /* camera cut: no history this frame */
     float intensity;             /* 0..2, 1 = the network's own strength */
+    float jitterX;
+    float jitterY; /* render pixels this frame's scene was jittered by: content moved +x right, +y down */
 } AcuNrFrame;
 
 /* Returns at once; null only when the arguments are unusable. The device, the textures' import and the network are

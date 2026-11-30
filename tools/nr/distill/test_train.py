@@ -9,7 +9,7 @@ import numpy as np
 import torch
 
 from tools.nr.distill import payload_codec, segments, trainable
-from tools.nr.distill.train import load_init_params, next_best, restore, snapshot, train_step
+from tools.nr.distill.train import load_init_params, next_best, parse_args, restore, snapshot, train_step
 from tools.nr.small_from_ht import SMALL_FROM_HT
 from dlssnr import extract
 from dlssnr import io as dlssnr_io
@@ -305,6 +305,12 @@ def test_init_subset():
     _check_init_empty()
 
 
+def test_rel_weight_arg():
+    base = ["--ht", "a", "--init", "b", "--frames", "c", "--out", "d", "--mode", "e2e", "--steps", "1"]
+    assert parse_args(base).rel_weight == 0.1
+    assert parse_args(base + ["--rel-weight", "0.001"]).rel_weight == 0.001
+
+
 if __name__ == "__main__":
     test_segments_cover()
     print("segments_cover OK", flush=True)
@@ -324,4 +330,6 @@ if __name__ == "__main__":
     print("snapshot OK", flush=True)
     test_init_subset()
     print("init_subset OK", flush=True)
+    test_rel_weight_arg()
+    print("rel_weight OK", flush=True)
     print("OK")

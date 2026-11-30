@@ -50,6 +50,7 @@ def parse_args(argv=None):
     parser.add_argument("--eval-every", type=int, default=200)
     parser.add_argument("--resume", default=None)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--rel-weight", type=float, default=0.1)
     return parser.parse_args(argv)
 
 
@@ -192,7 +193,8 @@ def local_forward(teacher, student, segs, keep, frame, device, controls):
     return total, [float(term.detach()) for term in terms], build_s, teacher_s, time.perf_counter() - mark
 
 
-def e2e_forward(teacher, student, segs, keep, teacher_keep, teacher_last, frame, device, controls):
+def e2e_forward(teacher, student, segs, keep, teacher_keep, teacher_last, frame, device, controls,
+                rel_weight):
     teacher_out, teacher_s = teacher_outputs(teacher, frame, device, controls, teacher_keep)
     net, build_s = rebuild_student(student, device)
     image = dlssnr_io.frame_to_tensor(frame, device, "small")
@@ -204,7 +206,7 @@ def e2e_forward(teacher, student, segs, keep, teacher_keep, teacher_last, frame,
     out_term = (_crop(_main(outputs[segs[-1].stop - 1])) - _crop(_main(teacher_out[teacher_last]))).abs().mean()
     rel = sum(paired_loss(outputs[seg.stop - 1], teacher_out[seg.last_teacher])
               for seg in segs if seg.trainable)
-    total = out_term + 0.1 * rel
+    total = out_term + rel_weight * rel
     terms = [float(out_term.detach()), float(rel.detach())]
     return total, terms, build_s, teacher_s, time.perf_counter() - mark
 
@@ -369,6 +371,7 @@ def run(args):
     train_paths, holdout_paths = split_holdout(list_frames(args.frames))
     assert train_paths, "no training frames"
     assert args.eval_every >= 1, "--eval-every must be at least 1"
+    assert args.rel_weight >= 0, "--rel-weight must be >= 0"
     base_records = init_records(args.init, args.base)
     sizes = [(name, len(payload)) for name, payload in base_records]
     base = payload_codec.unpack_payloads(base_records)
@@ -406,7 +409,7 @@ def run(args):
 
         def forward_fn(frame):
             return e2e_forward(teacher, student, segs, keep, teacher_keep, teacher_last,
-                               frame, device, controls)
+                               frame, device, controls, args.rel_weight)
     start_csv(out / "train.csv", columns, args.resume is not None)
     start_csv(out / "eval.csv", ["step", "psnr", "edit_corr", "secs"], args.resume is not None)
     print(",".join(columns), flush=True)

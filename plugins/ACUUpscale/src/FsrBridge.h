@@ -33,6 +33,9 @@ struct Frame
     bool srgbColor = true;
     float sharpness = 0.0f;  // 0 = no sharpening pass  // the color is tonemapped and sRGB-encoded (the game's RGBA8 scene target)
     bool reset = false;
+    bool neural = false;
+    int neuralReuse = 0;
+    float neuralIntensity = 1.0f;
 };
 
 struct Shared

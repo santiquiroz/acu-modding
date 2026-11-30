@@ -3,6 +3,7 @@
 #include "FsrBridge.h"
 #include "PluginRuntime.h"
 #include "Common_Plugins/Common_PluginSide.h"
+#include "../nr_bridge/acu_nr_bridge.h"
 
 #include <d3d11_4.h>
 #include <d3d12.h>
@@ -74,6 +75,19 @@ struct Bridge
     bool initialized = false;
     bool failed = false;
     std::string status = "not started";
+    HMODULE nrModule = nullptr;
+    AcuNrCreateFn nrCreate = nullptr;
+    AcuNrStateFn nrState = nullptr;
+    AcuNrStatusFn nrStatus = nullptr;
+    AcuNrRunFn nrRun = nullptr;
+    AcuNrDestroyFn nrDestroy = nullptr;
+    bool nrLoadTried = false;
+    AcuNr* nr = nullptr;
+    unsigned nrWidth = 0, nrHeight = 0;
+    int nrReuse = 0;
+    std::wstring nrRoot;
+    std::wstring nrLogPath;
+    std::string nrProblem;
 };
 
 Bridge g;
@@ -277,6 +291,15 @@ bool CreateSharedTexture(SharedTexture& texture, unsigned width, unsigned height
     return SUCCEEDED(opened) || Fail("OpenSharedHandle");
 }
 
+void DestroyNeural()
+{
+    if (g.nr)
+    {
+        g.nrDestroy(g.nr);
+        g.nr = nullptr;
+    }
+}
+
 bool EnsureTextures(const FsrBridge::Frame& frame)
 {
     if (g.renderWidth == frame.renderWidth && g.renderHeight == frame.renderHeight
@@ -285,6 +308,8 @@ bool EnsureTextures(const FsrBridge::Frame& frame)
         return true;
     }
     WaitForGpu(g.fenceValue);
+    // The bridge holds the old textures: it is rebuilt on the new ones.
+    DestroyNeural();
     g.renderWidth = frame.renderWidth;
     g.renderHeight = frame.renderHeight;
     g.outputWidth = frame.outputWidth;
@@ -293,6 +318,80 @@ bool EnsureTextures(const FsrBridge::Frame& frame)
         && CreateSharedTexture(g.depth, g.renderWidth, g.renderHeight, DXGI_FORMAT_R32_FLOAT, false)
         && CreateSharedTexture(g.motion, g.renderWidth, g.renderHeight, DXGI_FORMAT_R16G16_FLOAT, false)
         && CreateSharedTexture(g.output, g.outputWidth, g.outputHeight, DXGI_FORMAT_R8G8B8A8_UNORM, true);
+}
+
+bool LoadNeural()
+{
+    if (g.nrLoadTried)
+    {
+        return g.nrModule && g.nrCreate;
+    }
+    g.nrLoadTried = true;
+    // Subfolder: the ACUFixes loader lists every DLL in plugins\ as a loadable plugin.
+    const std::wstring path = (AbsolutePathInThisDLLDirectory("ACUUpscale-nr") / "acu_nr_bridge.dll").wstring();
+    g.nrModule = LoadLibraryExW(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
+    if (g.nrModule)
+    {
+        g.nrCreate = reinterpret_cast<AcuNrCreateFn>(GetProcAddress(g.nrModule, "acu_nr_create"));
+        g.nrState = reinterpret_cast<AcuNrStateFn>(GetProcAddress(g.nrModule, "acu_nr_state"));
+        g.nrStatus = reinterpret_cast<AcuNrStatusFn>(GetProcAddress(g.nrModule, "acu_nr_status"));
+        g.nrRun = reinterpret_cast<AcuNrRunFn>(GetProcAddress(g.nrModule, "acu_nr_run"));
+        g.nrDestroy = reinterpret_cast<AcuNrDestroyFn>(GetProcAddress(g.nrModule, "acu_nr_destroy"));
+    }
+    if (!g.nrModule || !g.nrCreate || !g.nrState || !g.nrStatus || !g.nrRun || !g.nrDestroy)
+    {
+        g.nrProblem = "no se encontró ACUUpscale-nr/acu_nr_bridge.dll";
+        Log("FSR neural: " + g.nrProblem);
+        return false;
+    }
+    return true;
+}
+
+void EnsureNeural(const FsrBridge::Frame& frame)
+{
+    if (!frame.neural)
+    {
+        DestroyNeural();
+        g.nrProblem.clear();
+        return;
+    }
+    if (!LoadNeural())
+    {
+        return;
+    }
+    if (g.nr && g.nrWidth == frame.renderWidth && g.nrHeight == frame.renderHeight && g.nrReuse == frame.neuralReuse)
+    {
+        return;
+    }
+    DestroyNeural();
+    wchar_t localAppData[MAX_PATH]{};
+    GetEnvironmentVariableW(L"LOCALAPPDATA", localAppData, MAX_PATH);
+    // g.nrRoot/nrLogPath outlive the call; the bridge builds on a worker thread after acu_nr_create returns.
+    g.nrRoot = std::wstring(localAppData) + L"\\acu-modding\\nr\\inst";
+    g.nrLogPath = AbsolutePathInThisDLLDirectory("acu_nr_bridge.log").wstring();
+    AcuNrConfig config{};
+    config.size = sizeof(config);
+    config.root = g.nrRoot.c_str();
+    config.logPath = g.nrLogPath.c_str();
+    config.width = frame.renderWidth;
+    config.height = frame.renderHeight;
+    config.colour = g.color.d3d12.Get();
+    config.depth = g.depth.d3d12.Get();
+    config.motion = g.motion.d3d12.Get();
+    config.reuseEvery = frame.neuralReuse;
+    g.nr = g.nrCreate(g.queue.Get(), &config);
+    g.nrWidth = frame.renderWidth;
+    g.nrHeight = frame.renderHeight;
+    g.nrReuse = frame.neuralReuse;
+    if (!g.nr)
+    {
+        g.nrProblem = "no se pudo crear la red neuronal";
+        Log("FSR neural: " + g.nrProblem);
+    }
+    else
+    {
+        g.nrProblem.clear();
+    }
 }
 
 uint64_t ChooseProvider()
@@ -425,6 +524,17 @@ bool RunOnGpu(ID3D11DeviceContext* immediate, const FsrBridge::Frame& frame)
     g.context11->Signal(g.fence11.Get(), ++g.fenceValue);
     immediate->Flush();
     g.queue->Wait(g.fence12.Get(), g.fenceValue);
+    if (g.nr && g.nrState(g.nr) == ACU_NR_READY)
+    {
+        AcuNrFrame nrFrame{};
+        nrFrame.size = sizeof(nrFrame);
+        nrFrame.motionScaleX = 1.0f / frame.renderWidth;
+        nrFrame.motionScaleY = 1.0f / frame.renderHeight;
+        nrFrame.depthInverted = frame.depthInverted ? 1 : 0;
+        nrFrame.reset = frame.reset ? 1 : 0;
+        nrFrame.intensity = frame.neuralIntensity;
+        g.nrRun(g.nr, &nrFrame);
+    }
     if (!RecordDispatch(frame))
     {
         return false;
@@ -448,7 +558,12 @@ bool Evaluate(ID3D11DeviceContext* immediate, const Frame& frame)
     }
     const bool sizeChanged = g.renderWidth != frame.renderWidth || g.outputWidth != frame.outputWidth
         || g.renderHeight != frame.renderHeight || g.outputHeight != frame.outputHeight;
-    if (!EnsureTextures(frame) || !EnsureContext(frame, sizeChanged) || !RunOnGpu(immediate, frame))
+    if (!EnsureTextures(frame))
+    {
+        return false;
+    }
+    EnsureNeural(frame);
+    if (!EnsureContext(frame, sizeChanged) || !RunOnGpu(immediate, frame))
     {
         return false;
     }
@@ -480,6 +595,6 @@ std::optional<Shared> SharedState()
 
 std::string Status()
 {
-    return g.status;
+    return g.status + " | NR: " + (g.nr ? g.nrStatus(g.nr) : g.nrProblem.empty() ? "apagado" : g.nrProblem);
 }
 }

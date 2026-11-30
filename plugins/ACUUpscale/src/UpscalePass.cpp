@@ -97,6 +97,9 @@ struct Options
     bool framegen = false;
     bool hudless = false;
     float sharpness = kDefaultSharpness;
+    bool neural = false;
+    int neuralReuse = 0;
+    float neuralIntensity = 1.0f;
 };
 
 struct MotionParams
@@ -606,6 +609,9 @@ FsrBridge::Frame BuildFrame(PixelOffset jitter, const Options& options)
     frame.srgbColor = options.srgb;
     frame.sharpness = options.sharpness;
     frame.reset = g_pass.reset;
+    frame.neural = options.neural;
+    frame.neuralReuse = options.neuralReuse;
+    frame.neuralIntensity = options.neuralIntensity;
     return frame;
 }
 
@@ -747,6 +753,33 @@ float SharpnessOption(const std::set<std::string>& words)
     return kDefaultSharpness;
 }
 
+int NeuralReuseOption(const std::set<std::string>& words)
+{
+    constexpr char kPrefix[] = "nr_reuse=";
+    for (const std::string& word : words)
+    {
+        if (word.rfind(kPrefix, 0) == 0)
+        {
+            const int reuse = std::atoi(word.c_str() + sizeof(kPrefix) - 1);
+            return reuse <= 1 ? 0 : std::min(reuse, 8);
+        }
+    }
+    return 0;
+}
+
+float NeuralIntensityOption(const std::set<std::string>& words)
+{
+    constexpr char kPrefix[] = "nr_int=";
+    for (const std::string& word : words)
+    {
+        if (word.rfind(kPrefix, 0) == 0)
+        {
+            return std::clamp(std::strtof(word.c_str() + sizeof(kPrefix) - 1, nullptr), 0.0f, 2.0f);
+        }
+    }
+    return 1.0f;
+}
+
 std::optional<Options> ReadControlFile()
 {
     std::ifstream file(AbsolutePathInThisDLLDirectory(kControlFile));
@@ -772,6 +805,9 @@ std::optional<Options> ReadControlFile()
     options.hudless = words.count("hudless") > 0;
     options.sharpness = SharpnessOption(words);
     options.apply = !words.count("noapply");
+    options.neural = words.count("nr") > 0;
+    options.neuralReuse = NeuralReuseOption(words);
+    options.neuralIntensity = NeuralIntensityOption(words);
     return options;
 }
 
@@ -786,7 +822,9 @@ std::string Describe(const Options& options)
         + (options.srgb ? " srgb-flag" : "") + (options.evaluateCamera ? " evaluate-time-camera" : " recorded-camera")
         + (options.jitter ? " viewport-jitter" : "") + (options.present12 ? " present12" : "") + (options.framegen ? " framegen" : "")
         + (options.hudless ? " hudless" : "") + (options.apply ? "" : " not-applied")
-        + (options.sharpness > 0.0f ? " sharpness " + std::to_string(options.sharpness) : "");
+        + (options.sharpness > 0.0f ? " sharpness " + std::to_string(options.sharpness) : "")
+        + (options.neural ? " nr" : "") + (options.neuralReuse >= 2 ? " nr-reuse " + std::to_string(options.neuralReuse) : "")
+        + (options.neural ? " nr-intensity " + std::to_string(options.neuralIntensity) : "");
 }
 
 void PollFrameDumpTrigger()
@@ -809,7 +847,9 @@ void PollControlFile()
         || options.flipJitter != g_options.flipJitter || options.motion != g_options.motion || options.srgb != g_options.srgb
         || options.evaluateCamera != g_options.evaluateCamera || options.jitter != g_options.jitter
         || options.apply != g_options.apply || options.present12 != g_options.present12 || options.framegen != g_options.framegen
-        || options.hudless != g_options.hudless || options.sharpness != g_options.sharpness;
+        || options.hudless != g_options.hudless || options.sharpness != g_options.sharpness
+        || options.neural != g_options.neural || options.neuralReuse != g_options.neuralReuse
+        || options.neuralIntensity != g_options.neuralIntensity;
     if (changed)
     {
         Log("upscale: " + Describe(options));
@@ -818,19 +858,36 @@ void PollControlFile()
     g_options = options;
 }
 
-// The menu writes the same control file the test tools use; turning FSR off deletes it.
-void WriteControlFile(bool enabled, float sharpness)
+bool IsMenuWord(const std::string& word)
+{
+    return word == "on" || word == "nr" || word.rfind("sharp=", 0) == 0 || word.rfind("nr_reuse=", 0) == 0
+        || word.rfind("nr_int=", 0) == 0;
+}
+
+// The menu writes the same control file the test tools use; only its own words are replaced, the rest are kept.
+void WriteControlFile(bool enabled, float sharpness, bool neural, int neuralReuse, float neuralIntensity)
 {
     const std::filesystem::path path = AbsolutePathInThisDLLDirectory(kControlFile);
     std::error_code error;
-    if (enabled)
-    {
-        std::ofstream(path) << "on sharp=" << sharpness;
-    }
-    else
+    if (!enabled)
     {
         std::filesystem::remove(path, error);
+        g_framesUntilPoll = 0;
+        return;
     }
+    std::ostringstream kept;
+    if (std::ifstream file(path); file)
+    {
+        for (std::string word; file >> word;)
+        {
+            if (!IsMenuWord(word))
+            {
+                kept << " " << word;
+            }
+        }
+    }
+    std::ofstream(path) << "on" << kept.str() << " sharp=" << sharpness << (neural ? " nr" : "") << " nr_reuse=" << neuralReuse
+                        << " nr_int=" << neuralIntensity;
     g_framesUntilPoll = 0;
 }
 
@@ -905,9 +962,32 @@ void DrawMenu()
     const bool toggled = ImGui::Checkbox("FSR 4 (AA nativo)", &enabled);
     ImGui::SliderFloat("Nitidez", &sharpness, 0.0f, 1.0f, "%.2f");
     dragging = ImGui::IsItemActive();
-    if (toggled || (enabled && ImGui::IsItemDeactivatedAfterEdit()))
+    const bool sharpReleased = enabled && ImGui::IsItemDeactivatedAfterEdit();
+    bool neural = options.neural;
+    ImGui::BeginDisabled(!enabled);
+    const bool neuralToggled = ImGui::Checkbox("Neural Rendering (DLSS-NR, antes de FSR)", &neural);
+    ImGui::EndDisabled();
+    static int reuse = 1;
+    static bool reuseDragging = false;
+    if (!reuseDragging)
     {
-        WriteControlFile(enabled, sharpness);
+        reuse = options.neuralReuse >= 2 ? options.neuralReuse : 1;
+    }
+    ImGui::SliderInt("Red cada N cuadros", &reuse, 1, 4);
+    reuseDragging = ImGui::IsItemActive();
+    const bool reuseReleased = enabled && ImGui::IsItemDeactivatedAfterEdit();
+    static float intensity = 1.0f;
+    static bool intensityDragging = false;
+    if (!intensityDragging)
+    {
+        intensity = options.neuralIntensity;
+    }
+    ImGui::SliderFloat("Intensidad NR", &intensity, 0.0f, 2.0f, "%.2f");
+    intensityDragging = ImGui::IsItemActive();
+    const bool intensityReleased = enabled && ImGui::IsItemDeactivatedAfterEdit();
+    if (toggled || sharpReleased || neuralToggled || reuseReleased || intensityReleased)
+    {
+        WriteControlFile(enabled, sharpness, neural, reuse <= 1 ? 0 : reuse, intensity);
     }
     ImGui::TextWrapped("%s", "Requiere Anti-Aliasing apagado en las opciones gráficas del juego.");
     ImGui::TextUnformatted(FsrBridge::Status().c_str());

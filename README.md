@@ -12,6 +12,7 @@ Mods para Assassin's Creed Unity (Ubisoft Connect, 1.5.0) en este PC: más reali
 | `ACUFixes\plugins\ACUHardcore.dll`, `ACUHardcore-config.json` | Plugin propio de dificultad (ver abajo y `plugins/ACUHardcore`) |
 | `dxgi.dll`, `ReShade.ini`, `reshade-shaders\`, `reshade-presets\` | ReShade 6.8.0 con GI en espacio de pantalla (TurboGI o NGLighting), MXAO, SOLARIS, SMAA, Clarity y nitidez |
 | `ACUFixes\plugins\ACUUpscale.dll`, `ACUUpscale-fidelityfx\` | Plugin propio: FSR 4.1 como antialiasing nativo (ver abajo y `plugins/ACUUpscale`) |
+| `ACUFixes\plugins\ACUUpscale-nr\acu_nr_bridge.dll` | Puente del filtro neural DLSS-NR (Vulkan, MinGW). Datos y pesos en `%LOCALAPPDATA%\acu-modding\nr\inst`, nunca en el repo |
 | `amd-nr.addon64`, `amd-nr.ini`, `dlssnr_*` | Addon OpenNR de ReShade (filtro neural). Apagado al arrancar (`StartOn=0`), Ctrl+Fin lo prende; a 1440p baja a 7-13 fps |
 | DXVK (`d3d11.dll`, `dxgi_dxvk.dll`, `dxvk.conf`) | **Apagado** desde 2026-11-29: ACUUpscale necesita D3D11 nativo. Se vuelve a prender con `tools/dxvk-toggle.ps1 -Mode On` (ver DXVK) |
 | `ACUFixes\plugins\AssetOverrides.dll`, `AssetOverrides\`, `AssetOverrides-config.json` | Asset Overrides 0.1.1 (Nexus 366) con sombras y física de Nexus, ver Mods de Nexus |
@@ -94,9 +95,32 @@ Frame generation (`framegen`, mejor con `hudless`): el plugin presenta cada cuad
 
 Resolución interna (escalado real): en `GFXSettings.ACU.xml` poner `<RESOLUTION Width="1760" Height="990"` (un modo de la lista) y en `ACU.ini` `DisplayWidth=1760`, `DisplayHeight=990`, `WindowMode=1`, `Stretching=1`, con el juego cerrado (`tools/acu-upscale-test.ps1 -Resolution 1760x990 -WindowMode 1 -Stretching 1` lo hace). Con FSR activo el plugin escala 1760x990 → 2560x1440 y compone la UI del juego encima. Medido: FSR on ~61 fps; con `framegen hudless` ~47 de juego y ~94 presentados. Sin FSR ese modo se ve mal (el motor lo dibuja en una franja central); volver a `WindowMode=0` y 2560x1440. El mouse en los menús del juego queda corrido; teclado y mando sirven.
 
+**Filtro neural (`nr`)**: la red DLSS-NR (modelo 310.8, port RDNA3 de mauri870/DLSSNR-RDNA3 sobre Vulkan) corre dentro de ACUUpscale ANTES de FSR y del frame generation, sobre la escena a resolución interna. Uso personal: los pesos no se redistribuyen.
+
+La red corre siempre a 960x540 (en este driver el runtime da basura a 1280x720 y otros tamaños; 960x540 es determinista). El plugin suma el delta (salida − entrada) reescalado a la resolución interna, con fuerza 0.49 + 0.52 × 960 / ancho.
+
+Asíncrona: la red corre como job en una cola de cómputo aparte; cada cuadro solo acumula movimiento, toma una foto cuando lanza un job y aplica el último resultado listo reproyectado. El resultado tiene ~2 cuadros de latencia. `nr_reuse=N` (N ≥ 2) lanza como mucho un job cada N cuadros; 0/1 lanza apenas termina el anterior (en la práctica cada 2). `nr_int=<0..2>` escala la fuerza (1 por defecto).
+
+Opciones en `ACUUpscale-fsr.txt`: `nr`, `nr_reuse=N`, `nr_int=X`; el menú (Insert) tiene la casilla y los sliders. Lo instalado por defecto: interna 1760x990 (`WindowMode=1`, `Stretching=1`) y `on jitter framegen hudless nr nr_reuse=3`.
+
+Medido 2026-11-30 (RX 7800 XT, salida 2560x1440, fps de juego; con frame generation se presenta el doble):
+
+| Resolución interna | FSR + framegen | + NR cada 2 | + NR cada 3 |
+|---|---|---|---|
+| 1280x720 | 52-54 | 43-45 | 45 |
+| 1760x990 | 48 | 39 | 42.5 |
+
+Antes (red síncrona, el cuadro esperaba a la red) NR cada 2 daba 37 a 1280x720.
+
+Costo: ~1.4 ms fijos por cuadro + ~4.8 ms de GPU por job repartidos entre los cuadros que lo reusan; la red sola tarda ~15 ms a 960x540 y casi no baja al achicarla (640x360 = 13.8 ms).
+
+Probado y descartado: red a 640x360-896x504 (inestable o sin ahorro), int4 (7-8 % más rápido, no compensa), y trabajo por cuadro en la cola gráfica (Windows expone un solo motor de cómputo para la 7800 XT; no cambió los fps).
+
+Build/instalación: `tools/nr/build_nr_bridge.py [--test]` (aplica `tools/nr/nrvk-host.patch` al clon, compila los shaders con glslang y la DLL con g++ de WinLibs; `--test` compila el arnés `nr_bridge_test.exe`). `tools/build-upscale.ps1 -Deploy` copia el puente e instala los datos con `tools/nr/install_nr.py`.
+
 ## Configuración fuera de la carpeta del juego
 
-- `Documents\Assassin's Creed Unity\ACU.ini`: 2560x1440, `MonitorDesc=\\.\DISPLAY2` (el Sceptre; Windows renumeró los monitores y `DISPLAY1` pasó a ser el 4K de abajo). Originales en `backups\ACU.ini.*`.
+- `Documents\Assassin's Creed Unity\ACU.ini`: resolución interna 1760x990 con `WindowMode=1` y `Stretching=1` (ACUUpscale saca 2560x1440; ver Plugin ACUUpscale), `MonitorDesc=\\.\DISPLAY2` (el Sceptre; Windows renumeró los monitores y `DISPLAY1` pasó a ser el 4K de abajo). Originales en `backups\ACU.ini.*`.
   - `WindowMode`: 0 = ventana, 1 = sin bordes, 2 = pantalla completa. **No usar 1**: con tres monitores el juego dibuja todo como si la pantalla fuera de 48:9 (tercio central aplastado) aunque el swapchain sea 2560x1440. Usar 0 (ventana): ACUHardcore le quita el borde y la ajusta al monitor (`src/BorderlessWindow.cpp`), o 2. El menú del juego guarda el modo en ambos archivos al salir.
   - `MonitorDesc` decide de qué monitor salen las resoluciones del menú (con `DISPLAY1` ofrecía 3840x2160 a 23 Hz), pero el juego siempre abre en el monitor principal. Al salir reescribe `RefreshRate=60`.
   - En ventana siguen dibujando Wallpaper Engine y DesktopMate (en pantalla completa se pausan) y Ollama compite por la GPU: con todo eso abierto el menú daba 7-11 fps; sin Ollama, 45.
@@ -143,7 +167,7 @@ Todo con `pwsh` (PowerShell 7). Las capturas usan Windows.Graphics.Capture (venv
 - `tools/wgc-fps.py <hwnd> <segundos>`: cuenta cuadros WGC. Sirve para comparar, no como valor absoluto: lee ~0.63 de lo que muestra ReShade.
 - `tools/build-hardcore.ps1 [-Deploy]`: pruebas de lógica + build del plugin con BuildTools 2026 (v145). Necesita las libs de CommonLibACU en `src/ACUFixes` (HEAD) y `Common_PluginSide` en `src/ACUFixes-v0.9.3` (ver `docs/RE-MAP-hardcore.md`, sección Build).
 - `tools/build-upscale.ps1 [-Deploy]`: pruebas de lógica + build de ACUUpscale. `-Deploy` copia el plugin y las DLL de FidelityFX (de `ACU_FFX_DLL_DIR` o un build local del SDK) a `plugins\ACUUpscale-fidelityfx\`.
-- `tools/acu-upscale-test.ps1 [-Deploy] [-Fsr "on;off"] [-AaMode n] [-Jitter "x y"] [-DumpFrame] [-Hunt] [-Resolution WxH] [-Stretching n] [-WindowMode n]`: arnés de ACUUpscale. Reinicia el juego si hace falta, entra en partida, prueba cada variante con capturas y FPS. `-DumpFrame` pide un volcado de entrada/salida de FSR durante un paneo y lo analiza.
+- `tools/acu-upscale-test.ps1 [-Deploy] [-Fsr "on;off"] [-AaMode n] [-Jitter "x y"] [-DumpFrame] [-Hunt] [-Resolution WxH] [-Stretching n] [-WindowMode n] [-FinalFsr "<opciones>"]`: arnés de ACUUpscale. Reinicia el juego si hace falta, entra en partida, prueba cada variante con capturas y FPS. `-DumpFrame` pide un volcado de entrada/salida de FSR durante un paneo y lo analiza. Pausa Ollama durante la corrida (lo reanuda si estaba corriendo). `-FinalFsr` deja escrito ese archivo de control al terminar, así el juego queda configurado.
 - `tools/acu-fsr-jitter-check.ps1 [-Modes "<fsr>|<jitter>", ...]`: con el juego abierto, compara modos de FSR (fps, nitidez y estabilidad entre capturas).
 - `tools/fsr-frame-dump.py <dir> <ancho> <alto> [--png]`: lee el volcado (`ACUUpscale-dumpframe.txt` lo dispara): diferencia entrada/salida, energía de bordes, alfa, error de reproyección con y sin vectores, y corrimiento medido por correlación de fase contra el vector medio. `--selftest` prueba el analizador.
 - `tools/img-shift.py <a.png> <b.png> x y ancho alto`: corrimiento entre dos capturas por correlación de fase en ese recuadro. `--bands <png>`: ancho de la franja negra de cada borde.

@@ -9,7 +9,7 @@ import numpy as np
 import torch
 
 from tools.nr.distill import payload_codec, segments, trainable
-from tools.nr.distill.train import load_init_params, next_best, parse_args, restore, snapshot, train_step
+from tools.nr.distill.train import is_game_frame, load_init_params, next_best, parse_args, pick_frame, restore, snapshot, summarize_eval, train_step
 from tools.nr.small_from_ht import SMALL_FROM_HT
 from dlssnr import extract
 from dlssnr import io as dlssnr_io
@@ -311,6 +311,58 @@ def test_rel_weight_arg():
     assert parse_args(base + ["--rel-weight", "0.001"]).rel_weight == 0.001
 
 
+def test_is_game_frame():
+    assert is_game_frame(Path("x/frames-game-20261130-1/game_0001.png"))
+    assert not is_game_frame(Path("x/frames-old/old_0.png"))
+
+
+def _check_pick_all_game():
+    rng = np.random.default_rng(0)
+    game = ["g0", "g1"]
+    other = ["o0", "o1"]
+    for _ in range(200):
+        assert pick_frame(rng, game, other, 1.0) in game
+
+
+def _check_pick_fraction():
+    rng = np.random.default_rng(0)
+    game = ["g0", "g1"]
+    other = ["o0", "o1"]
+    hits = sum(pick_frame(rng, game, other, 0.75) in game for _ in range(4000))
+    assert 0.72 <= hits / 4000 <= 0.78
+
+
+def _check_pick_empty():
+    rng = np.random.default_rng(0)
+    for _ in range(200):
+        assert pick_frame(rng, ["g0", "g1"], [], 0.75) in ("g0", "g1")
+        assert pick_frame(rng, [], ["o0", "o1"], 0.75) in ("o0", "o1")
+
+
+def _check_pick_zero_seq():
+    rng1 = np.random.default_rng(0)
+    rng2 = np.random.default_rng(0)
+    other = ["a", "b", "c"]
+    for _ in range(200):
+        assert pick_frame(rng1, [], other, 0) == other[int(rng2.integers(3))]
+
+
+def test_pick_frame():
+    _check_pick_all_game()
+    _check_pick_fraction()
+    _check_pick_empty()
+    _check_pick_zero_seq()
+
+
+def test_summarize_eval():
+    got = summarize_eval([(True, 30, 0.8), (False, 40, 0.9), (True, 32, 0.7)])
+    assert got[0] == 34.0
+    assert got[1] == 31.0
+    assert abs(got[2] - 0.8) < 1e-9
+    plain = summarize_eval([(False, 40, 0.9), (False, 30, 0.7)])
+    assert plain[1] == plain[0]
+
+
 if __name__ == "__main__":
     test_segments_cover()
     print("segments_cover OK", flush=True)
@@ -332,4 +384,10 @@ if __name__ == "__main__":
     print("init_subset OK", flush=True)
     test_rel_weight_arg()
     print("rel_weight OK", flush=True)
+    test_is_game_frame()
+    print("is_game_frame OK", flush=True)
+    test_pick_frame()
+    print("pick_frame OK", flush=True)
+    test_summarize_eval()
+    print("summarize_eval OK", flush=True)
     print("OK")

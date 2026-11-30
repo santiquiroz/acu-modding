@@ -51,6 +51,7 @@ def parse_args(argv=None):
     parser.add_argument("--resume", default=None)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--rel-weight", type=float, default=0.1)
+    parser.add_argument("--game-share", type=float, default=0.0)
     return parser.parse_args(argv)
 
 
@@ -273,9 +274,30 @@ def edit_corr(student, teacher, frame):
     return float(((a - a.mean()) * (b - b.mean())).mean() / (a.std() * b.std()))
 
 
-def evaluate(student, teacher, holdout, device, controls):
+def is_game_frame(path):
+    return Path(path).parent.name.startswith("frames-game-")
+
+
+def pick_frame(rng, game, other, share):
+    if share <= 0 or not game or not other:
+        pool = game + other
+        return pool[int(rng.integers(len(pool)))]
+    if rng.random() < share:
+        return game[int(rng.integers(len(game)))]
+    return other[int(rng.integers(len(other)))]
+
+
+def summarize_eval(rows):
+    psnr_all = sum(row[1] for row in rows) / len(rows)
+    corr_all = sum(row[2] for row in rows) / len(rows)
+    game = [row[1] for row in rows if row[0]]
+    psnr_game = sum(game) / len(game) if game else psnr_all
+    return (psnr_all, psnr_game, corr_all)
+
+
+def evaluate_rows(student, teacher, holdout, device, controls):
     net, _ = rebuild_student(student, device)
-    psnrs, corrs = [], []
+    rows = []
     mark = time.perf_counter()
     for path in holdout:
         frame = load_frame(path)
@@ -286,9 +308,15 @@ def evaluate(student, teacher, holdout, device, controls):
             out = trainable.forward_float(net, dlssnr_io.frame_to_tensor(frame, device, "small"),
                                           controls, checkpoint=False)
         got_frame = dlssnr_io.tensor_to_frame(out[None], WIDTH, HEIGHT)
-        psnrs.append(psnr(got_frame, want_frame))
-        corrs.append(edit_corr(got_frame, want_frame, frame))
-    return sum(psnrs) / len(psnrs), sum(corrs) / len(corrs), time.perf_counter() - mark
+        rows.append((is_game_frame(path), psnr(got_frame, want_frame),
+                     edit_corr(got_frame, want_frame, frame)))
+    return rows, time.perf_counter() - mark
+
+
+def evaluate(student, teacher, holdout, device, controls):
+    rows, secs = evaluate_rows(student, teacher, holdout, device, controls)
+    psnr_all, _, corr_all = summarize_eval(rows)
+    return psnr_all, corr_all, secs
 
 
 def export_student(out, student, sizes):
@@ -348,12 +376,14 @@ def log_row(path, done, loss_value, terms, lr, grad_norm, skipped, rollbacks, sc
 
 def eval_and_save(out, student, teacher, holdout, device, controls, opt, scaler, done, best,
                   sizes, lr_scale=1.0):
-    psnr_mean, corr_mean, secs = evaluate(student, teacher, holdout, device, controls)
+    rows, secs = evaluate_rows(student, teacher, holdout, device, controls)
+    psnr_mean, psnr_game, corr_mean = summarize_eval(rows)
     with (out / "eval.csv").open("a") as handle:
-        handle.write(f"{done},{psnr_mean:.3f},{corr_mean:.6f},{secs:.1f}\n")
-    print(f"eval {done}: psnr={psnr_mean:.3f} edit_corr={corr_mean:.6f} secs={secs:.1f}", flush=True)
+        handle.write(f"{done},{psnr_mean:.3f},{psnr_game:.3f},{corr_mean:.6f},{secs:.1f}\n")
+    print(f"eval {done}: psnr={psnr_mean:.3f} psnr_game={psnr_game:.3f} "
+          f"edit_corr={corr_mean:.6f} secs={secs:.1f}", flush=True)
     finite = all_finite(student.params.values())
-    new_best = next_best(best, psnr_mean) if finite else best
+    new_best = next_best(best, psnr_game) if finite else best
     save_checkpoint(out / "last.pt", student, opt, scaler, done, new_best, lr_scale)
     if new_best != best:
         save_checkpoint(out / "best.pt", student, opt, scaler, done, new_best, lr_scale)
@@ -372,6 +402,12 @@ def run(args):
     assert train_paths, "no training frames"
     assert args.eval_every >= 1, "--eval-every must be at least 1"
     assert args.rel_weight >= 0, "--rel-weight must be >= 0"
+    assert 0 <= args.game_share <= 1, "--game-share must be in [0, 1]"
+    game_train = [p for p in train_paths if is_game_frame(p)]
+    other_train = [p for p in train_paths if not is_game_frame(p)]
+    if args.game_share <= 0:
+        game_train = []
+        other_train = train_paths
     base_records = init_records(args.init, args.base)
     sizes = [(name, len(payload)) for name, payload in base_records]
     base = payload_codec.unpack_payloads(base_records)
@@ -411,7 +447,8 @@ def run(args):
             return e2e_forward(teacher, student, segs, keep, teacher_keep, teacher_last,
                                frame, device, controls, args.rel_weight)
     start_csv(out / "train.csv", columns, args.resume is not None)
-    start_csv(out / "eval.csv", ["step", "psnr", "edit_corr", "secs"], args.resume is not None)
+    start_csv(out / "eval.csv", ["step", "psnr", "psnr_game", "edit_corr", "secs"],
+              args.resume is not None)
     print(",".join(columns), flush=True)
     rng = np.random.default_rng([args.seed, completed])
     torch.manual_seed(args.seed + completed)
@@ -422,7 +459,8 @@ def run(args):
         for step in range(completed, args.steps):
             lr = args.lr * lr_factor(step, args.steps) * lr_scale
             opt.param_groups[0]["lr"] = lr
-            frame = augment(load_frame(train_paths[int(rng.integers(len(train_paths)))]), rng)
+            frame = augment(load_frame(pick_frame(rng, game_train, other_train,
+                                                         args.game_share)), rng)
             opt.zero_grad()
             total, terms, build_s, teacher_s, forward_s = forward_fn(frame)
             loss_value = float(total.detach())

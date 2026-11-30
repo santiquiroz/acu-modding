@@ -72,4 +72,26 @@ if ($Deploy) {
         $stale = Join-Path $plugins $name
         if (Test-Path $stale) { Remove-Item $stale -Force; Write-Output "REMOVED $stale" }
     }
+    $py = Join-Path $env:LOCALAPPDATA 'acu-modding\venv\Scripts\python.exe'
+    $nrTarget = Join-Path $plugins 'ACUUpscale-nr'
+    New-Item -ItemType Directory -Force $nrTarget | Out-Null
+    try {
+        & $py -I "$root\tools\nr\build_nr_bridge.py"
+        if ($LASTEXITCODE -ne 0) { throw "build_nr_bridge.py falló ($LASTEXITCODE)" }
+        $nrDll = Join-Path $root 'build\x64\Release\acu_nr_bridge.dll'
+        if (-not (Test-Path $nrDll)) { throw "falta $nrDll" }
+        Copy-Item $nrDll $nrTarget -Force
+        Write-Output "DEPLOYED $nrTarget\acu_nr_bridge.dll"
+    } catch {
+        Write-Warning "$($_): Neural Rendering no va a cargar"
+    }
+    $staleNr = Join-Path $plugins 'acu_nr_bridge.dll'
+    if (Test-Path $staleNr) { Remove-Item $staleNr -Force; Write-Output "REMOVED $staleNr" }
+    try {
+        $nrData = & $py -I "$root\tools\nr\install_nr.py" 2>&1
+        if ($LASTEXITCODE -ne 0) { throw "$nrData" }
+        Write-Output ($nrData | Select-Object -Last 1)
+    } catch {
+        Write-Warning "$($_): Neural Rendering no va a cargar"
+    }
 }

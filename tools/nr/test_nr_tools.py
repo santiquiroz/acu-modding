@@ -1,4 +1,6 @@
 """Plain-assert self-check for pure functions in tools/nr/ (no pytest, no frameworks)."""
+import contextlib
+import io
 import struct
 import sys
 import tempfile
@@ -6,9 +8,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import build_nr_bridge
 import build_rdna3_win
 import check_rdna3_win
 import dlssnrw1_to_inventory
+import install_nr
 import survey_llpc
 
 
@@ -176,6 +180,54 @@ def test_dlssnrw1():
     assert body[20:23] == b"\x01\x02\x03"
 
 
+def test_needs_host_patch():
+    assert build_nr_bridge.needs_host_patch(
+        "struct Context {\n    bool device_local_host_visible = false;\n};"
+    ) is True
+    assert build_nr_bridge.needs_host_patch(
+        "struct Context {\n    bool want_luid = false;\n};"
+    ) is False
+
+
+def test_install_nr():
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        network = td / "network"
+        (network / "temporal").mkdir(parents=True)
+        (network / "a.spv").write_bytes(b"\x00\x01\x02")
+        (network / "temporal" / "b.spv").write_bytes(b"\x03\x04")
+        weights = td / "dlssnr.bin"
+        weights.write_bytes(b"W" * 64)
+        dest = td / "inst"
+        cache = dest / "dlssnr-amd" / "pipeline.cache"
+        cache.parent.mkdir(parents=True)
+        cache.write_bytes(b"CACHE1234")
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            install_nr.install_nr_data(dest, weights, network)
+        out = buf.getvalue()
+        assert (dest / "dlssnr-amd" / "shaders" / "a.spv").read_bytes() == b"\x00\x01\x02"
+        assert (dest / "dlssnr-amd" / "shaders" / "temporal" / "b.spv").read_bytes() == b"\x03\x04"
+        assert (dest / "dlssnr-amd" / "dlssnr.bin").read_bytes() == b"W" * 64
+        assert "weights linked" in out or "weights copied" in out
+        assert "2 copied" in out
+        assert cache.read_bytes() == b"CACHE1234"
+        buf2 = io.StringIO()
+        with contextlib.redirect_stdout(buf2):
+            install_nr.install_nr_data(dest, weights, network)
+        out2 = buf2.getvalue()
+        assert "0 copied" in out2
+        assert "weights unchanged" in out2
+        assert cache.read_bytes() == b"CACHE1234"
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                install_nr.install_nr_data(td / "inst2", td / "nope.bin", network)
+        except SystemExit as e:
+            assert e.code == 1
+        else:
+            assert False, "expected SystemExit(1) for missing weights"
+
+
 if __name__ == "__main__":
     test_strip_orphan_loop_attributes()
     test_drops()
@@ -186,4 +238,6 @@ if __name__ == "__main__":
     test_pop_frames()
     test_rdna3_defines()
     test_dlssnrw1()
+    test_needs_host_patch()
+    test_install_nr()
     print("OK")

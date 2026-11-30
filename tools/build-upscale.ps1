@@ -34,6 +34,13 @@ if ($LASTEXITCODE -ne 0) { throw "CameraPatterns tests: compilación falló ($LA
 & $patternsExe
 if ($LASTEXITCODE -ne 0) { throw "CameraPatterns tests: fallaron ($LASTEXITCODE)" }
 
+$innerExe = Join-Path $testsOut 'InnerPointerTests.exe'
+$innerObj = '/Fo' + $testsOut + '\'
+cl '/nologo' '/std:c++20' '/EHsc' '/W4' '/WX' ('/Fe' + $innerExe) $innerObj "$root\plugins\ACUUpscale\tests\InnerPointerTests.cpp" "$root\plugins\ACUUpscale\src\InnerPointer.cpp"
+if ($LASTEXITCODE -ne 0) { throw "InnerPointer tests: compilación falló ($LASTEXITCODE)" }
+& $innerExe
+if ($LASTEXITCODE -ne 0) { throw "InnerPointer tests: fallaron ($LASTEXITCODE)" }
+
 msbuild "$root\plugins\ACUUpscale\ACUUpscale.vcxproj" '-nologo' '-v:minimal' '-m' `
     '-p:Configuration=Release' '-p:Platform=x64' '-p:PlatformToolset=v145'
 if ($LASTEXITCODE -ne 0) { throw "plugin: build falló ($LASTEXITCODE)" }

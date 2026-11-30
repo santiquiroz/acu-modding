@@ -1,6 +1,7 @@
 #include "pch.h"
 
 #include "CameraJitter.h"
+#include "FramePresenter.h"
 #include "FrameProbe.h"
 #include "FrameStats.h"
 #include "MatrixHunt.h"
@@ -34,6 +35,7 @@ public:
         FrameStats::Tick();
         FrameProbe::Tick();
         UpscalePass::Tick();
+        FramePresenter::Tick();
         CameraJitter::Tick();
         MatrixHunt::Tick();
     }
@@ -41,6 +43,7 @@ public:
     void EveryFrameWhenMenuIsOpen() override
     {
         UpscalePass::DrawMenu();
+        ImGui::TextUnformatted(FramePresenter::Status().c_str());
     }
 } g_plugin;
 }

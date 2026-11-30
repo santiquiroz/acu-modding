@@ -92,6 +92,7 @@ struct Options
     bool evaluateCamera = false;
     bool jitter = false;
     bool apply = true;
+    bool present12 = false;
     float sharpness = kDefaultSharpness;
 };
 
@@ -737,6 +738,7 @@ std::optional<Options> ReadControlFile()
     options.srgb = words.count("srgbflag") > 0;
     options.evaluateCamera = words.count("evalcamera") > 0;
     options.jitter = words.count("jitter") > 0;
+    options.present12 = words.count("present12") > 0;
     options.sharpness = SharpnessOption(words);
     options.apply = !words.count("noapply");
     return options;
@@ -751,7 +753,7 @@ std::string Describe(const Options& options)
     return std::string("on") + (options.reversedDepth ? " reversed-depth" : " standard-depth")
         + (options.flipJitter ? " flipped-jitter" : "") + (options.motion ? " motion" : " no-motion")
         + (options.srgb ? " srgb-flag" : "") + (options.evaluateCamera ? " evaluate-time-camera" : " recorded-camera")
-        + (options.jitter ? " viewport-jitter" : "") + (options.apply ? "" : " not-applied")
+        + (options.jitter ? " viewport-jitter" : "") + (options.present12 ? " present12" : "") + (options.apply ? "" : " not-applied")
         + (options.sharpness > 0.0f ? " sharpness " + std::to_string(options.sharpness) : "");
 }
 
@@ -774,7 +776,7 @@ void PollControlFile()
     const bool changed = options.enabled != g_options.enabled || options.reversedDepth != g_options.reversedDepth
         || options.flipJitter != g_options.flipJitter || options.motion != g_options.motion || options.srgb != g_options.srgb
         || options.evaluateCamera != g_options.evaluateCamera || options.jitter != g_options.jitter
-        || options.apply != g_options.apply || options.sharpness != g_options.sharpness;
+        || options.apply != g_options.apply || options.present12 != g_options.present12 || options.sharpness != g_options.sharpness;
     if (changed)
     {
         Log("upscale: " + Describe(options));
@@ -830,6 +832,11 @@ void Tick()
 bool IsEnabled()
 {
     return g_enabled.load();
+}
+
+bool Present12Requested()
+{
+    return CurrentOptions().present12;
 }
 
 void DrawMenu()

@@ -97,6 +97,8 @@ $ollamaWasRunning = [bool](Get-Process -Name 'ollama', 'ollama app' -ErrorAction
 $saved = 0
 try {
     & $ollamaToggle pause
+    # acu-run's ENTER/SPACE spam is meant for the title screens; on a running game it lands in gameplay menus.
+    Stop-Acu
     if (-not (Start-AcuInGame)) { 'NO_GAMEPLAY'; exit 2 }
     New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
     $rand = [Random]::new()

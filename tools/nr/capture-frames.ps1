@@ -72,8 +72,11 @@ function Test-ForegroundFullscreen {
 function Get-RandomKeys([Random]$r) {
     $keys = 'PAN{0}*{1}' -f $r.Next(-1500, 1501), $r.Next(300, 1501)
     $roll = $r.NextDouble()
-    if ($roll -lt 0.70) { $keys += ',W*{0}' -f $r.Next(500, 3501) }
-    elseif ($roll -lt 0.85) { $keys += ',SPACE' }
+    if ($roll -lt 0.50) { $keys += ',W*{0}' -f $r.Next(500, 3501) }
+    # back and strafe unstick the character from walls (the first capture stalled in one roof corner)
+    elseif ($roll -lt 0.65) { $keys += ',S*{0}' -f $r.Next(500, 2001) }
+    elseif ($roll -lt 0.80) { $keys += ',{0}*{1}' -f ('A', 'D')[$r.Next(2)], $r.Next(400, 1501) }
+    elseif ($roll -lt 0.90) { $keys += ',SPACE' }
     $keys
 }
 

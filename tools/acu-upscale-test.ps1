@@ -1,5 +1,8 @@
 param(
     [int]$AaMode = -1,
+    [string]$Resolution = "",
+    [int]$Stretching = -1,
+    [int]$WindowMode = -1,
     [string]$Jitter = "",
     [string]$Fsr = "",
     [switch]$Deploy,
@@ -34,6 +37,23 @@ function Set-AaMode([int]$Mode) {
     $utf16 = New-Object Text.UnicodeEncoding($false, $false)
     $gfx = [IO.File]::ReadAllText($xml, $utf16)
     [IO.File]::WriteAllText($xml, ($gfx -replace '(Name="AA" Registered="True" Type="Integer" Value=")\d+', "`${1}$Mode"), $utf16)
+}
+
+# ACU.ini [Graphics] + GFXSettings.ACU.xml <RESOLUTION>: Resolution "WxH" -> DisplayWidth/DisplayHeight; Stretching and WindowMode as is. Game must be closed.
+function Set-Display([string]$Size, [int]$Stretch, [int]$Window) {
+    $ini = Join-Path $docs 'ACU.ini'
+    $text = [IO.File]::ReadAllText($ini)
+    if ($Size) {
+        $w, $h = $Size -split 'x'
+        $text = $text -replace '(?m)^DisplayWidth=\d+', "DisplayWidth=$w" -replace '(?m)^DisplayHeight=\d+', "DisplayHeight=$h"
+        $xml = Join-Path $docs 'GFXSettings.ACU.xml'
+        $utf16 = New-Object Text.UnicodeEncoding($false, $false)
+        $gfx = [IO.File]::ReadAllText($xml, $utf16) -replace '<RESOLUTION Width="\d+" Height="\d+"', "<RESOLUTION Width=`"$w`" Height=`"$h`""
+        [IO.File]::WriteAllText($xml, $gfx, $utf16)
+    }
+    if ($Stretch -ge 0) { $text = $text -replace '(?m)^Stretching=\d+', "Stretching=$Stretch" }
+    if ($Window -ge 0) { $text = $text -replace '(?m)^WindowMode=\d+', "WindowMode=$Window" }
+    [IO.File]::WriteAllText($ini, $text, [Text.Encoding]::ASCII)
 }
 
 function Start-AcuInGame {
@@ -102,6 +122,10 @@ if ($Deploy -and -not $NoRestart) {
     if ($LASTEXITCODE -ne 0) { 'BUILD FAILED'; exit 1 }
 }
 if ($AaMode -ge 0) { Set-AaMode $AaMode; "AA=$AaMode" }
+if ($Resolution -or $Stretching -ge 0 -or $WindowMode -ge 0) {
+    Set-Display $Resolution $Stretching $WindowMode
+    Select-String -Path (Join-Path $docs 'ACU.ini') -Pattern '^(DisplayWidth|DisplayHeight|Stretching|WindowMode)=' | ForEach-Object { $_.Line }
+}
 if (-not ($NoRestart -and $running) -and -not (Start-AcuInGame)) { 'NO_GAMEPLAY'; exit 2 }
 Start-Sleep -Seconds $SettleSeconds
 if ($Hunt) {

@@ -34,6 +34,7 @@ constexpr UINT kBytes272 = 272;
 constexpr UINT kBytes496 = 496;
 constexpr UINT kBytes4912 = 4912;
 constexpr UINT kBytes608 = 608;
+constexpr UINT kBytes128 = 128;
 constexpr size_t kFloatsMax = 152;
 constexpr size_t kCopyFloatsMax = 1228;
 constexpr UINT kScanMaxBytes = 65536;  // 1 MiB stalled the game: big dynamic buffers are mapped many times per frame
@@ -46,6 +47,7 @@ constexpr size_t kFloats208 = 52;
 constexpr size_t kFloats272 = 68;
 constexpr size_t kFloats496 = 124;
 constexpr size_t kFloats4912 = 1228;
+constexpr size_t kFloats128 = 32;
 constexpr size_t kScanMatrixFloats = 16;
 constexpr size_t kScanRayFloats = 4;
 constexpr size_t kScanReferenceCount = 4;
@@ -72,6 +74,7 @@ std::atomic<int> g_vp208{0};
 std::atomic<int> g_vp272{0};
 std::atomic<int> g_inv496{0};
 std::atomic<int> g_vp4912{0};
+std::atomic<int> g_pixel128{0};
 std::atomic<int> g_viaMap{0};
 std::atomic<int> g_viaUpdate{0};
 std::atomic<int> g_unmatched608{0};
@@ -79,6 +82,7 @@ std::atomic<int> g_unmatched208{0};
 std::atomic<int> g_unmatched272{0};
 std::atomic<int> g_unmatched496{0};
 std::atomic<int> g_unmatched4912{0};
+std::atomic<int> g_unmatched128{0};
 
 struct MappedBuffer
 {
@@ -224,7 +228,7 @@ UINT ConstantBufferBytes(ID3D11Resource* resource)
     static_cast<ID3D11Buffer*>(resource)->GetDesc(&desc);
     if ((desc.BindFlags & D3D11_BIND_CONSTANT_BUFFER) == 0
         || (desc.ByteWidth != kBytes208 && desc.ByteWidth != kBytes272 && desc.ByteWidth != kBytes496
-            && desc.ByteWidth != kBytes4912 && desc.ByteWidth != kBytes608))
+            && desc.ByteWidth != kBytes4912 && desc.ByteWidth != kBytes608 && desc.ByteWidth != kBytes128))
     {
         return 0;
     }
@@ -341,6 +345,10 @@ void TallyUnmatched(size_t floatCount)
     {
         g_unmatched4912.fetch_add(1);
     }
+    else if (floatCount == kFloats128)
+    {
+        g_unmatched128.fetch_add(1);
+    }
     else
     {
         g_unmatched208.fetch_add(1);
@@ -369,9 +377,13 @@ void TallyPatched(CameraBufferKind kind)
     {
         g_inv496.fetch_add(1);
     }
-    else
+    else if (kind == CameraBufferKind::ViewProjection4912)
     {
         g_vp4912.fetch_add(1);
+    }
+    else if (kind == CameraBufferKind::ScreenViewProjection128)
+    {
+        g_pixel128.fetch_add(1);
     }
 }
 
@@ -1255,7 +1267,7 @@ void STDMETHODCALLTYPE HookUnmap(ID3D11DeviceContext* self, ID3D11Resource* reso
         ScanMappedUpload(mapped);
         if (mapped.constant
             && (mapped.bytes == kBytes208 || mapped.bytes == kBytes272 || mapped.bytes == kBytes496
-                || mapped.bytes == kBytes4912 || mapped.bytes == kBytes608))
+                || mapped.bytes == kBytes4912 || mapped.bytes == kBytes608 || mapped.bytes == kBytes128))
         {
             PatchData(self, std::span<float>(static_cast<float*>(mapped.data), mapped.bytes / sizeof(float)), g_viaMap);
         }
@@ -1381,6 +1393,7 @@ std::string TakeStats()
     const int vp272 = g_vp272.exchange(0);
     const int inv496 = g_inv496.exchange(0);
     const int vp4912 = g_vp4912.exchange(0);
+    const int px128 = g_pixel128.exchange(0);
     const int map = g_viaMap.exchange(0);
     const int update = g_viaUpdate.exchange(0);
     const int unmatched608 = g_unmatched608.exchange(0);
@@ -1388,10 +1401,12 @@ std::string TakeStats()
     const int unmatched272 = g_unmatched272.exchange(0);
     const int unmatched496 = g_unmatched496.exchange(0);
     const int unmatched4912 = g_unmatched4912.exchange(0);
+    const int unmatched128 = g_unmatched128.exchange(0);
     return "camera608 " + std::to_string(camera608) + " alt608 " + std::to_string(alt608) + " vp208 "
         + std::to_string(vp208) + " vp272 " + std::to_string(vp272) + " inv496 " + std::to_string(inv496) + " vp4912 "
-        + std::to_string(vp4912) + " via map " + std::to_string(map) + " update " + std::to_string(update)
-        + " unmatched 608/208/272/496/4912 " + std::to_string(unmatched608) + "/" + std::to_string(unmatched208) + "/"
-        + std::to_string(unmatched272) + "/" + std::to_string(unmatched496) + "/" + std::to_string(unmatched4912);
+        + std::to_string(vp4912) + " px128 " + std::to_string(px128) + " via map " + std::to_string(map) + " update "
+        + std::to_string(update) + " unmatched 608/208/272/496/4912/128 " + std::to_string(unmatched608) + "/"
+        + std::to_string(unmatched208) + "/" + std::to_string(unmatched272) + "/" + std::to_string(unmatched496) + "/"
+        + std::to_string(unmatched4912) + "/" + std::to_string(unmatched128);
 }
 }

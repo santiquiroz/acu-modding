@@ -1658,6 +1658,205 @@ int TestCornerRayScaled()
     }
     return 0;
 }
+
+Matrix16 PixelScreenScale128()
+{
+    Matrix16 scale{};
+    scale.m[0] = 880.0f;
+    scale.m[3] = 880.0f;
+    scale.m[5] = 495.0f;
+    scale.m[7] = 495.0f;
+    scale.m[10] = -1.0f;
+    scale.m[11] = 2.0f;
+    scale.m[15] = 1.0f;
+    return scale;
+}
+
+Matrix16 UvScreenScale128()
+{
+    Matrix16 scale{};
+    scale.m[0] = 0.5f;
+    scale.m[3] = 0.5f;
+    scale.m[5] = 0.5f;
+    scale.m[7] = 0.5f;
+    scale.m[10] = 1.0f;
+    scale.m[15] = 1.0f;
+    return scale;
+}
+
+Matrix16 PixelScreenScaleYFlipped128()
+{
+    Matrix16 scale{};
+    scale.m[0] = 880.0f;
+    scale.m[3] = 880.0f;
+    scale.m[5] = -495.0f;
+    scale.m[7] = 495.0f;
+    scale.m[10] = -1.0f;
+    scale.m[11] = 2.0f;
+    scale.m[15] = 1.0f;
+    return scale;
+}
+
+std::vector<float> Buffer128With(const Matrix16& matrix, size_t offset)
+{
+    std::vector<float> data = SentinelBuffer(32);
+    StoreRows(data, offset, matrix);
+    return data;
+}
+
+Matrix16 JitteredVp128()
+{
+    Matrix16 jittered = MultiplyRows(TestProjection(), TestView());
+    for (size_t i = 0; i < 4; ++i)
+    {
+        jittered.m[i] += 0.25f * jittered.m[12 + i];
+        jittered.m[4 + i] -= 0.5f * jittered.m[12 + i];
+    }
+    return jittered;
+}
+
+bool EntryNear128(float actual, float expected)
+{
+    const float difference = std::fabs(actual - expected);
+    return difference <= 1e-4f * std::fabs(expected) || difference <= 1e-3f;
+}
+
+int CheckJittered128(const std::vector<float>& data, const Matrix16& scale)
+{
+    const Matrix16 expected = MultiplyRows(scale, JitteredVp128());
+    for (size_t i = 0; i < 16; ++i)
+    {
+        if (!EntryNear128(data[i], expected.m[i]))
+        {
+            return Fail("128 jitter matches S*Jvp");
+        }
+    }
+    return 0;
+}
+
+int CheckTail128Unchanged(const std::vector<float>& before, const std::vector<float>& after)
+{
+    for (size_t i = 16; i < after.size(); ++i)
+    {
+        if (after[i] != before[i])
+        {
+            return Fail("128 keeps tail floats");
+        }
+    }
+    return 0;
+}
+
+int TestClassify128Scale(const Matrix16& scale, const char* message)
+{
+    const Matrix16 viewProjection = MultiplyRows(TestProjection(), TestView());
+    const std::vector<float> data = Buffer128With(MultiplyRows(scale, viewProjection), 0);
+    if (ClassifyCameraBuffer(data, kP00, kP11) != CameraBufferKind::ScreenViewProjection128)
+    {
+        return Fail(message);
+    }
+    return 0;
+}
+
+int TestClassify128()
+{
+    if (TestClassify128Scale(PixelScreenScale128(), "classify 128 pixel buffer"))
+    {
+        return 1;
+    }
+    if (TestClassify128Scale(UvScreenScale128(), "classify 128 uv buffer"))
+    {
+        return 1;
+    }
+    return TestClassify128Scale(PixelScreenScaleYFlipped128(), "classify 128 y-flipped buffer");
+}
+
+int TestReject128PlainVp()
+{
+    const Matrix16 viewProjection = MultiplyRows(TestProjection(), TestView());
+    if (ClassifyCameraBuffer(Buffer128With(viewProjection, 0), kP00, kP11) != CameraBufferKind::None)
+    {
+        return Fail("128 rejects plain VP");
+    }
+    return 0;
+}
+
+int TestReject128NaN()
+{
+    const Matrix16 viewProjection = MultiplyRows(TestProjection(), TestView());
+    std::vector<float> data = Buffer128With(MultiplyRows(PixelScreenScale128(), viewProjection), 0);
+    data[5] = std::numeric_limits<float>::quiet_NaN();
+    if (ClassifyCameraBuffer(data, kP00, kP11) != CameraBufferKind::None)
+    {
+        return Fail("128 rejects NaN window");
+    }
+    return 0;
+}
+
+int TestReject128Offset()
+{
+    const Matrix16 viewProjection = MultiplyRows(TestProjection(), TestView());
+    const Matrix16 scaled = MultiplyRows(PixelScreenScale128(), viewProjection);
+    if (ClassifyCameraBuffer(Buffer128With(scaled, 4), kP00, kP11) != CameraBufferKind::None)
+    {
+        return Fail("128 only at float 0");
+    }
+    return 0;
+}
+
+int TestReject128In208()
+{
+    const Matrix16 viewProjection = MultiplyRows(TestProjection(), TestView());
+    std::vector<float> data = SentinelBuffer(52);
+    StoreRows(data, 0, MultiplyRows(PixelScreenScale128(), viewProjection));
+    if (ClassifyCameraBuffer(data, kP00, kP11) != CameraBufferKind::None)
+    {
+        return Fail("208 rules ignore S*VP");
+    }
+    return 0;
+}
+
+int TestReject128()
+{
+    if (TestReject128PlainVp())
+    {
+        return 1;
+    }
+    if (TestReject128NaN())
+    {
+        return 1;
+    }
+    if (TestReject128Offset())
+    {
+        return 1;
+    }
+    return TestReject128In208();
+}
+
+int TestJitter128Scale(const Matrix16& scale)
+{
+    const Matrix16 viewProjection = MultiplyRows(TestProjection(), TestView());
+    std::vector<float> data = Buffer128With(MultiplyRows(scale, viewProjection), 0);
+    const std::vector<float> before = data;
+    ApplyClipJitter(data, CameraBufferKind::ScreenViewProjection128, {0.25f, -0.5f});
+    if (CheckJittered128(data, scale))
+    {
+        return 1;
+    }
+    return CheckTail128Unchanged(before, data);
+}
+
+int TestJitter128()
+{
+    if (TestJitter128Scale(PixelScreenScale128()))
+    {
+        return 1;
+    }
+    if (TestJitter128Scale(UvScreenScale128()))
+    {
+        return 1;
+    }
+    return TestJitter128Scale(PixelScreenScaleYFlipped128());
+}
 }
 
 int main()
@@ -1682,7 +1881,7 @@ int main()
         || TestForwardAffinePermutationReject(*scene) || TestForwardAffineZeroReject(*scene)
         || TestForwardAffineNaN(*scene) || TestForwardAffineInverseReject(*scene)
         || TestForwardAffineSingularReference(*scene) || TestCornerRayHits() || TestCornerRayReject()
-        || TestCornerRayScaled())
+        || TestCornerRayScaled() || TestClassify128() || TestReject128() || TestJitter128())
     {
         return 1;
     }

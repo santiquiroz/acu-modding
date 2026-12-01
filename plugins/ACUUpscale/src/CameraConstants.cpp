@@ -11,6 +11,7 @@ constexpr size_t kFloats208 = 52;
 constexpr size_t kFloats272 = 68;
 constexpr size_t kFloats496 = 124;
 constexpr size_t kFloats4912 = 1228;
+constexpr size_t kFloats128 = 32;
 constexpr size_t kViewProjection272 = 4;
 constexpr size_t kInverseViewProjection496 = 44;
 constexpr size_t kViewProjection4912 = 1192;
@@ -32,6 +33,109 @@ float XyzDistance(const float* a, const float* b)
     const float y = a[1] - b[1];
     const float z = a[2] - b[2];
     return std::sqrt(x * x + y * y + z * z);
+}
+
+float XyzDot(const float* a, const float* b)
+{
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+}
+
+float ScreenBias(const float* row, const float* t, float tSquared)
+{
+    return XyzDot(row, t) / tSquared;
+}
+
+void ScreenResidual(const float* row, const float* t, float bias, float* residual)
+{
+    residual[0] = row[0] - bias * t[0];
+    residual[1] = row[1] - bias * t[1];
+    residual[2] = row[2] - bias * t[2];
+}
+
+float ScreenScale(float residualNorm, float p, float tNorm)
+{
+    return residualNorm / (p * tNorm);
+}
+
+bool ScreenRowMatches(float bias, float scale)
+{
+    return scale >= 0.25f && std::fabs(bias - scale) <= 0.01f * scale;
+}
+
+bool ScreenResidualsOrthogonal(const float* r0, const float* r1, float n0, float n1)
+{
+    return std::fabs(XyzDot(r0, r1)) <= 1e-3f * n0 * n1;
+}
+
+float ScreenTripleProduct(const float* r0, const float* r1, const float* t)
+{
+    const float cx = r0[1] * r1[2] - r0[2] * r1[1];
+    const float cy = r0[2] * r1[0] - r0[0] * r1[2];
+    const float cz = r0[0] * r1[1] - r0[1] * r1[0];
+    return cx * t[0] + cy * t[1] + cz * t[2];
+}
+
+float ScreenScaleSignY(const float* rows)
+{
+    const float* t = rows + 12;
+    const float tNorm = XyzNorm(t);
+    if (tNorm <= 1e-3f)
+    {
+        return -1.0f;
+    }
+    const float tSquared = tNorm * tNorm;
+    const float a0 = ScreenBias(rows, t, tSquared);
+    const float a1 = ScreenBias(rows + 4, t, tSquared);
+    float r0[3]{};
+    float r1[3]{};
+    ScreenResidual(rows, t, a0, r0);
+    ScreenResidual(rows + 4, t, a1, r1);
+    return ScreenTripleProduct(r0, r1, t) < 0.0f ? 1.0f : -1.0f;
+}
+
+bool ScreenDecompositionMatches(const float* rows, float p00, float p11, float tNorm)
+{
+    const float* t = rows + 12;
+    const float tSquared = tNorm * tNorm;
+    const float a0 = ScreenBias(rows, t, tSquared);
+    const float a1 = ScreenBias(rows + 4, t, tSquared);
+    float r0[3]{};
+    float r1[3]{};
+    ScreenResidual(rows, t, a0, r0);
+    ScreenResidual(rows + 4, t, a1, r1);
+    const float n0 = XyzNorm(r0);
+    const float n1 = XyzNorm(r1);
+    const float s0 = ScreenScale(n0, p00, tNorm);
+    const float s1 = ScreenScale(n1, p11, tNorm);
+    if (!ScreenRowMatches(a0, s0))
+    {
+        return false;
+    }
+    if (!ScreenRowMatches(a1, s1))
+    {
+        return false;
+    }
+    return ScreenResidualsOrthogonal(r0, r1, n0, n1);
+}
+
+void JitterScreenScaled(std::span<float> data, ClipOffset jitter)
+{
+    const float* rows = data.data();
+    const float* t = rows + 12;
+    const float tNorm = XyzNorm(t);
+    if (tNorm <= 1e-3f)
+    {
+        return;
+    }
+    const float tSquared = tNorm * tNorm;
+    const float a0 = ScreenBias(rows, t, tSquared);
+    const float a1 = ScreenBias(rows + 4, t, tSquared);
+    const float signY = ScreenScaleSignY(rows);
+    for (size_t component = 0; component < 4; ++component)
+    {
+        data[component] += a0 * jitter.x * data[12 + component];
+        data[4 + component] += signY * a1 * jitter.y * data[12 + component];
+    }
 }
 
 bool MatchesScale(float actual, float expected)
@@ -101,6 +205,29 @@ bool IsFiniteWindow(const float* window)
         }
     }
     return true;
+}
+
+bool IsScreenScaledCameraProjection(std::span<const float> data, size_t offset, float p00, float p11)
+{
+    if (offset + kMatrixFloats > data.size())
+    {
+        return false;
+    }
+    if (!(p00 > 0.0f && p11 > 0.0f))
+    {
+        return false;
+    }
+    const float* rows = data.data() + offset;
+    if (!IsFiniteWindow(rows))
+    {
+        return false;
+    }
+    const float tNorm = XyzNorm(rows + 12);
+    if (tNorm <= 1e-3f)
+    {
+        return false;
+    }
+    return ScreenDecompositionMatches(rows, p00, p11, tNorm);
 }
 
 bool ForwardDepthRowsMatch(const float* rows, float row3)
@@ -764,6 +891,11 @@ CameraBufferKind ClassifyCameraBuffer(std::span<const float> data, float p00, fl
             ? CameraBufferKind::ViewProjection4912
             : CameraBufferKind::None;
     }
+    if (data.size() == kFloats128)
+    {
+        return IsScreenScaledCameraProjection(data, 0, p00, p11) ? CameraBufferKind::ScreenViewProjection128
+                                                                : CameraBufferKind::None;
+    }
     return CameraBufferKind::None;
 }
 
@@ -879,6 +1011,14 @@ void ApplyClipJitter(std::span<float> data, CameraBufferKind kind, ClipOffset of
             return;
         }
         JitterInverse(data, kInverseViewProjection496, offset);
+    }
+    if (kind == CameraBufferKind::ScreenViewProjection128)
+    {
+        if (data.size() < kMatrixFloats)
+        {
+            return;
+        }
+        JitterScreenScaled(data, offset);
     }
 }
 

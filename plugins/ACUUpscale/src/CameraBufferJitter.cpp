@@ -45,6 +45,7 @@ constexpr size_t kFloats272 = 68;
 constexpr size_t kFloats496 = 124;
 constexpr size_t kFloats4912 = 1228;
 constexpr size_t kScanMatrixFloats = 16;
+constexpr size_t kScanRayFloats = 4;
 constexpr size_t kScanReferenceCount = 4;
 constexpr size_t kScanReferenceVp = 0;
 constexpr size_t kScanReferenceProjection = 1;
@@ -139,6 +140,23 @@ struct AffineScanHitEntry
     std::array<float, kScanMatrixFloats> q{};
 };
 
+struct CornerRayScanKey
+{
+    UINT bytes;
+    bool cb;
+    size_t offset;
+    size_t reference;
+    auto operator<=>(const CornerRayScanKey&) const = default;
+};
+
+struct CornerRayScanHitEntry
+{
+    uint64_t count = 0;
+    float ndcX = 0.0f;
+    float ndcY = 0.0f;
+    std::array<float, kScanRayFloats> v{};
+};
+
 struct ScanReferences
 {
     std::array<std::array<float, kScanMatrixFloats>, kScanReferenceCount> matrices{};
@@ -151,6 +169,7 @@ struct ScanTallies
     std::map<ScanKey, ScanHitEntry> hits;
     std::map<InverseScanKey, InverseScanHitEntry> inverseHits;
     std::map<AffineScanKey, AffineScanHitEntry> affineHits;
+    std::map<CornerRayScanKey, CornerRayScanHitEntry> cornerRayHits;
     std::map<UINT, uint64_t> boxed;
     std::vector<std::array<float, kFloats208>> unmatched208;
 };
@@ -544,6 +563,43 @@ void TallyAffineUpload(UINT bytes, bool constant, std::span<const float> data, b
     }
 }
 
+void TallyCornerRayHit(
+    UINT bytes, bool constant, std::span<const float> data, const CornerRayHit& hit, size_t slot)
+{
+    const CornerRayScanKey key{bytes, constant, hit.offset, slot};
+    const auto found = g_scanTallies.cornerRayHits.find(key);
+    if (found != g_scanTallies.cornerRayHits.end())
+    {
+        ++found->second.count;
+        found->second.ndcX = hit.ndcX;
+        found->second.ndcY = hit.ndcY;
+        return;
+    }
+    CornerRayScanHitEntry entry{};
+    entry.count = 1;
+    entry.ndcX = hit.ndcX;
+    entry.ndcY = hit.ndcY;
+    std::copy_n(data.data() + hit.offset, kScanRayFloats, entry.v.data());
+    g_scanTallies.cornerRayHits.emplace(key, entry);
+}
+
+void TallyCornerRayUpload(UINT bytes, bool constant, std::span<const float> data, bool patched)
+{
+    if (patched)
+    {
+        return;
+    }
+    const InverseScanReferences references = CurrentScanReferences();
+    if (references.matrices.empty())
+    {
+        return;
+    }
+    for (const CornerRayHit& hit : ScanCornerRays(data, references.matrices))
+    {
+        TallyCornerRayHit(bytes, constant, data, hit, references.slots[hit.reference]);
+    }
+}
+
 void TallyBoxedUpdate(UINT bytes)
 {
     ++g_scanTallies.boxed[bytes];
@@ -559,6 +615,7 @@ void TallyUpload(UINT bytes, bool constant, std::span<const float> data, const s
     }
     TallyInverseUpload(bytes, constant, data, patched);
     TallyAffineUpload(bytes, constant, data, patched);
+    TallyCornerRayUpload(bytes, constant, data, patched);
     TallyUnmatched208(bytes, data, patched);
 }
 
@@ -627,6 +684,7 @@ using SizeCount = std::pair<UINT, uint64_t>;
 using HitCount = std::pair<ScanKey, ScanHitEntry>;
 using InverseHitCount = std::pair<InverseScanKey, InverseScanHitEntry>;
 using AffineHitCount = std::pair<AffineScanKey, AffineScanHitEntry>;
+using CornerRayHitCount = std::pair<CornerRayScanKey, CornerRayScanHitEntry>;
 
 bool SizeOrder(const SizeCount& a, const SizeCount& b)
 {
@@ -701,6 +759,26 @@ std::vector<AffineHitCount> TopAffineHits(const std::map<AffineScanKey, AffineSc
 {
     std::vector<AffineHitCount> sorted(hits.begin(), hits.end());
     std::sort(sorted.begin(), sorted.end(), AffineHitOrder);
+    if (sorted.size() > kScanTopHits)
+    {
+        sorted.resize(kScanTopHits);
+    }
+    return sorted;
+}
+
+bool CornerRayHitOrder(const CornerRayHitCount& a, const CornerRayHitCount& b)
+{
+    if (a.second.count != b.second.count)
+    {
+        return a.second.count > b.second.count;
+    }
+    return a.first < b.first;
+}
+
+std::vector<CornerRayHitCount> TopCornerRayHits(const std::map<CornerRayScanKey, CornerRayScanHitEntry>& hits)
+{
+    std::vector<CornerRayHitCount> sorted(hits.begin(), hits.end());
+    std::sort(sorted.begin(), sorted.end(), CornerRayHitOrder);
     if (sorted.size() > kScanTopHits)
     {
         sorted.resize(kScanTopHits);
@@ -809,6 +887,27 @@ void LogAffineScanHits(const ScanTallies& tallies)
     }
 }
 
+std::string FormatCornerRayScanHit(const CornerRayScanKey& key, const CornerRayScanHitEntry& entry)
+{
+    std::string line = "cbscan ray bytes=" + std::to_string(key.bytes) + " cb=" + (key.cb ? "1" : "0") + " off="
+        + std::to_string(key.offset) + " ref=" + InverseReferenceName(key.reference) + " count="
+        + std::to_string(entry.count) + " ndc=" + std::to_string(entry.ndcX) + "," + std::to_string(entry.ndcY)
+        + " v=";
+    for (size_t i = 0; i < entry.v.size(); ++i)
+    {
+        line += (i == 0 ? "" : " ") + std::to_string(entry.v[i]);
+    }
+    return line;
+}
+
+void LogCornerRayScanHits(const ScanTallies& tallies)
+{
+    for (const auto& [key, entry] : TopCornerRayHits(tallies.cornerRayHits))
+    {
+        Log(FormatCornerRayScanHit(key, entry));
+    }
+}
+
 void LogScanBoxed(const ScanTallies& tallies)
 {
     if (tallies.boxed.empty())
@@ -842,6 +941,7 @@ void LogScanReport(const ScanTallies& tallies)
     LogScanHits(tallies);
     LogInverseScanHits(tallies);
     LogAffineScanHits(tallies);
+    LogCornerRayScanHits(tallies);
     LogScanBoxed(tallies);
     LogScanUnmatched208(tallies);
 }
@@ -854,6 +954,7 @@ ScanTallies TakeScanTallies()
     tallies.hits.swap(g_scanTallies.hits);
     tallies.inverseHits.swap(g_scanTallies.inverseHits);
     tallies.affineHits.swap(g_scanTallies.affineHits);
+    tallies.cornerRayHits.swap(g_scanTallies.cornerRayHits);
     tallies.boxed.swap(g_scanTallies.boxed);
     tallies.unmatched208.swap(g_scanTallies.unmatched208);
     return tallies;

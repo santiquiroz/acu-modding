@@ -1121,6 +1121,92 @@ int TestAffineSparseReject(const TestScene& scene)
     }
     return 0;
 }
+
+float CornerRayForward()
+{
+    return TestProjection().m[14] > 0.0f ? 1.0f : -1.0f;
+}
+
+void StoreCornerRay(std::vector<float>& data, size_t offset, float x, float y, float z)
+{
+    data[offset] = x;
+    data[offset + 1] = y;
+    data[offset + 2] = z;
+    data[offset + 3] = 0.0f;
+}
+
+std::vector<float> CornerRayBuffer(float scale)
+{
+    std::vector<float> data(32, 0.0f);
+    StoreCornerRay(data, 8, -scale / kP00, -scale / kP11, CornerRayForward() * scale);
+    StoreCornerRay(data, 12, scale / kP00, -scale / kP11, CornerRayForward() * scale);
+    StoreCornerRay(data, 16, -scale / kP00, scale / kP11, CornerRayForward() * scale);
+    StoreCornerRay(data, 20, scale / kP00, scale / kP11, CornerRayForward() * scale);
+    return data;
+}
+
+int CheckCornerRayHit(const CornerRayHit& hit, size_t offset, float signX, float signY)
+{
+    if (hit.offset != offset || hit.reference != 0 || !Near(hit.ndcX, signX, 1e-3f)
+        || !Near(hit.ndcY, signY, 1e-3f))
+    {
+        return Fail("corner ray hit fields");
+    }
+    return 0;
+}
+
+int TestCornerRayHits()
+{
+    const std::vector<float> data = CornerRayBuffer(1.0f);
+    std::array<std::array<float, 16>, 1> references{ToFloatArray(TestProjection())};
+    const std::vector<CornerRayHit> hits = ScanCornerRays(data, references);
+    if (hits.size() != 4)
+    {
+        return Fail("corner ray finds four hits");
+    }
+    if (CheckCornerRayHit(hits[0], 8, -1.0f, -1.0f) || CheckCornerRayHit(hits[1], 12, 1.0f, -1.0f)
+        || CheckCornerRayHit(hits[2], 16, -1.0f, 1.0f) || CheckCornerRayHit(hits[3], 20, 1.0f, 1.0f))
+    {
+        return 1;
+    }
+    return 0;
+}
+
+std::vector<CornerRayHit> CornerRayProbe(float x, float y, float z)
+{
+    std::vector<float> data(8, 0.0f);
+    StoreCornerRay(data, 4, x, y, z);
+    std::array<std::array<float, 16>, 1> references{ToFloatArray(TestProjection())};
+    return ScanCornerRays(data, references);
+}
+
+int TestCornerRayReject()
+{
+    if (!CornerRayProbe(0.0f, 0.0f, CornerRayForward()).empty())
+    {
+        return Fail("corner ray rejects centre");
+    }
+    if (!CornerRayProbe(0.0f, 0.0f, 0.0f).empty())
+    {
+        return Fail("corner ray rejects zero");
+    }
+    if (!CornerRayProbe(std::numeric_limits<float>::quiet_NaN(), 0.0f, CornerRayForward()).empty())
+    {
+        return Fail("corner ray rejects NaN");
+    }
+    return 0;
+}
+
+int TestCornerRayScaled()
+{
+    const std::vector<float> data = CornerRayBuffer(37.0f);
+    std::array<std::array<float, 16>, 1> references{ToFloatArray(TestProjection())};
+    if (ScanCornerRays(data, references).size() != 4)
+    {
+        return Fail("corner ray ignores length");
+    }
+    return 0;
+}
 }
 
 int main()
@@ -1138,7 +1224,8 @@ int main()
         || TestClassify496() || TestReject496() || TestJitter496() || TestClassify4912() || TestReject4912()
         || TestJitter4912() || TestInverseOverflow(*scene) || TestAffineHit(*scene) || TestAffineHitTransposed(*scene)
         || TestAffineInverseReject(*scene) || TestAffineSelfReject(*scene) || TestAffineZeroReject(*scene)
-        || TestAffineNaN(*scene) || TestAffineRandomReject(*scene) || TestAffineSparseReject(*scene))
+        || TestAffineNaN(*scene) || TestAffineRandomReject(*scene) || TestAffineSparseReject(*scene)
+        || TestCornerRayHits() || TestCornerRayReject() || TestCornerRayScaled())
     {
         return 1;
     }

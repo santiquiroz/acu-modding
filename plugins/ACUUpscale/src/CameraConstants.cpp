@@ -500,6 +500,85 @@ void ScanAffineWindow(std::vector<AffineScanHit>& hits, std::span<const float> d
     ScanAffineOrientation(hits, transposed.data(), offset, true, references);
 }
 
+double CornerRayLength(const float* ray)
+{
+    const double x = static_cast<double>(ray[0]);
+    const double y = static_cast<double>(ray[1]);
+    const double z = static_cast<double>(ray[2]);
+    return std::sqrt(x * x + y * y + z * z);
+}
+
+bool IsCornerRayCandidate(const float* ray, double& length)
+{
+    if (!std::isfinite(ray[0]) || !std::isfinite(ray[1]) || !std::isfinite(ray[2]))
+    {
+        return false;
+    }
+    length = CornerRayLength(ray);
+    return length >= 1e-6;
+}
+
+void ProjectCornerRay(const float* reference, const float* ray, double* clip)
+{
+    const double x = static_cast<double>(ray[0]);
+    const double y = static_cast<double>(ray[1]);
+    const double z = static_cast<double>(ray[2]);
+    for (size_t row = 0; row < 4; ++row)
+    {
+        clip[row] = static_cast<double>(reference[row * 4]) * x
+            + static_cast<double>(reference[row * 4 + 1]) * y + static_cast<double>(reference[row * 4 + 2]) * z;
+    }
+}
+
+bool IsCornerRayWValid(double w, double length, double referenceMax)
+{
+    return std::isfinite(w) && std::fabs(w) > 1e-9 * length * referenceMax;
+}
+
+bool IsCornerNdc(double x, double y)
+{
+    return std::fabs(std::fabs(x) - 1.0) <= 0.02 && std::fabs(std::fabs(y) - 1.0) <= 0.02;
+}
+
+bool CornerNdcForReference(const float* reference, const float* ray, double length, float& ndcX, float& ndcY)
+{
+    std::array<double, 4> clip{};
+    ProjectCornerRay(reference, ray, clip.data());
+    if (!IsCornerRayWValid(clip[3], length, MaxAbsEntry(reference)))
+    {
+        return false;
+    }
+    const double x = clip[0] / clip[3];
+    const double y = clip[1] / clip[3];
+    if (!IsCornerNdc(x, y))
+    {
+        return false;
+    }
+    ndcX = static_cast<float>(x);
+    ndcY = static_cast<float>(y);
+    return true;
+}
+
+void ScanCornerRayWindow(std::vector<CornerRayHit>& hits, std::span<const float> data, size_t offset,
+    std::span<const std::array<float, 16>> references)
+{
+    const float* ray = data.data() + offset;
+    double length = 0.0;
+    if (!IsCornerRayCandidate(ray, length))
+    {
+        return;
+    }
+    for (size_t k = 0; k < references.size(); ++k)
+    {
+        float ndcX = 0.0f;
+        float ndcY = 0.0f;
+        if (CornerNdcForReference(references[k].data(), ray, length, ndcX, ndcY))
+        {
+            hits.push_back({offset, k, ndcX, ndcY});
+        }
+    }
+}
+
 void ScanWindow(std::vector<CameraScanHit>& hits, std::span<const float> data, size_t offset, float p00, float p11)
 {
     const float* rows = data.data() + offset;
@@ -586,6 +665,17 @@ std::vector<AffineScanHit> ScanScreenToAffine(
     for (size_t offset = 0; offset + kMatrixFloats <= data.size(); offset += 4)
     {
         ScanAffineWindow(hits, data, offset, references);
+    }
+    return hits;
+}
+
+std::vector<CornerRayHit> ScanCornerRays(
+    std::span<const float> data, std::span<const std::array<float, 16>> references)
+{
+    std::vector<CornerRayHit> hits;
+    for (size_t offset = 0; offset + 4 <= data.size(); offset += 4)
+    {
+        ScanCornerRayWindow(hits, data, offset, references);
     }
     return hits;
 }

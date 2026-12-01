@@ -64,6 +64,7 @@ std::atomic<CameraBufferJitter::OffsetForUpload> g_offsetForUpload{nullptr};
 std::atomic<float> g_p00{0.0f};
 std::atomic<float> g_p11{0.0f};
 std::atomic<int> g_camera608{0};
+std::atomic<int> g_camera608alt{0};
 std::atomic<int> g_vp208{0};
 std::atomic<int> g_vp272{0};
 std::atomic<int> g_inv496{0};
@@ -283,6 +284,10 @@ void TallyPatched(CameraBufferKind kind)
     if (kind == CameraBufferKind::Camera608)
     {
         g_camera608.fetch_add(1);
+    }
+    else if (kind == CameraBufferKind::Camera608Alt)
+    {
+        g_camera608alt.fetch_add(1);
     }
     else if (kind == CameraBufferKind::ViewProjection208)
     {
@@ -1094,6 +1099,7 @@ void Tick()
 std::string TakeStats()
 {
     const int camera608 = g_camera608.exchange(0);
+    const int alt608 = g_camera608alt.exchange(0);
     const int vp208 = g_vp208.exchange(0);
     const int vp272 = g_vp272.exchange(0);
     const int inv496 = g_inv496.exchange(0);
@@ -1105,9 +1111,9 @@ std::string TakeStats()
     const int unmatched272 = g_unmatched272.exchange(0);
     const int unmatched496 = g_unmatched496.exchange(0);
     const int unmatched4912 = g_unmatched4912.exchange(0);
-    return "camera608 " + std::to_string(camera608) + " vp208 " + std::to_string(vp208) + " vp272 "
-        + std::to_string(vp272) + " inv496 " + std::to_string(inv496) + " vp4912 " + std::to_string(vp4912)
-        + " via map " + std::to_string(map) + " update " + std::to_string(update)
+    return "camera608 " + std::to_string(camera608) + " alt608 " + std::to_string(alt608) + " vp208 "
+        + std::to_string(vp208) + " vp272 " + std::to_string(vp272) + " inv496 " + std::to_string(inv496) + " vp4912 "
+        + std::to_string(vp4912) + " via map " + std::to_string(map) + " update " + std::to_string(update)
         + " unmatched 608/208/272/496/4912 " + std::to_string(unmatched608) + "/" + std::to_string(unmatched208) + "/"
         + std::to_string(unmatched272) + "/" + std::to_string(unmatched496) + "/" + std::to_string(unmatched4912);
 }

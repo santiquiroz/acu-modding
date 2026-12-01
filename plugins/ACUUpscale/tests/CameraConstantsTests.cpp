@@ -956,6 +956,159 @@ int TestJitter4912()
     return 0;
 }
 
+Matrix16 IdentityViewMatrix()
+{
+    Matrix16 matrix{};
+    matrix.m[0] = kP00;
+    matrix.m[6] = kP11;
+    matrix.m[9] = 1.000083f;
+    matrix.m[11] = -0.100008f;
+    matrix.m[13] = 1.0f;
+    return matrix;
+}
+
+std::vector<float> Buffer608Alt(const TestScene& scene)
+{
+    std::vector<float> data = SentinelBuffer(152);
+    StoreRows(data, 40, scene.projection);
+    const Matrix16 identityView = IdentityViewMatrix();
+    StoreRows(data, 56, identityView);
+    StoreRows(data, 72, identityView);
+    StoreRows(data, 92, scene.invProjection);
+    StoreRows(data, 108, scene.invViewProjection);
+    return data;
+}
+
+int TestClassify608Alt(const TestScene& scene)
+{
+    if (ClassifyCameraBuffer(Buffer608Alt(scene), kP00, kP11) != CameraBufferKind::Camera608Alt)
+    {
+        return Fail("classify 608alt buffer");
+    }
+    std::vector<float> precedence = Buffer608Alt(scene);
+    StoreRows(precedence, 56, scene.viewProjection);
+    if (ClassifyCameraBuffer(precedence, kP00, kP11) != CameraBufferKind::Camera608)
+    {
+        return Fail("608 precedence over alt");
+    }
+    return 0;
+}
+
+int TestReject608Alt(const TestScene& scene)
+{
+    const std::optional<Matrix16> invIdentity = InvertTestMatrix(IdentityViewMatrix());
+    if (!invIdentity)
+    {
+        return Fail("608alt helper inverts identity view");
+    }
+    std::vector<float> wrongInverse = Buffer608Alt(scene);
+    StoreRows(wrongInverse, 108, *invIdentity);
+    if (ClassifyCameraBuffer(wrongInverse, kP00, kP11) != CameraBufferKind::None)
+    {
+        return Fail("608alt rejects identity-view inverse");
+    }
+    std::vector<float> nanBuffer = Buffer608Alt(scene);
+    nanBuffer[110] = std::numeric_limits<float>::quiet_NaN();
+    if (ClassifyCameraBuffer(nanBuffer, kP00, kP11) != CameraBufferKind::None)
+    {
+        return Fail("608alt rejects NaN window");
+    }
+    std::vector<float> flipped = Buffer608Alt(scene);
+    flipped[52] = 0.0f;
+    flipped[53] = 0.0f;
+    flipped[54] = 1.0f;
+    flipped[55] = 0.0f;
+    if (ClassifyCameraBuffer(flipped, kP00, kP11) != CameraBufferKind::None)
+    {
+        return Fail("608alt rejects flipped P row");
+    }
+    return 0;
+}
+
+Matrix16 JitteredRows608Alt(const Matrix16& matrix)
+{
+    Matrix16 expected = matrix;
+    for (size_t i = 0; i < 4; ++i)
+    {
+        expected.m[i] += 0.25f * expected.m[12 + i];
+        expected.m[4 + i] -= 0.5f * expected.m[12 + i];
+    }
+    return expected;
+}
+
+Matrix16 WindowAt608Alt(const std::vector<float>& data, size_t offset)
+{
+    Matrix16 window{};
+    for (size_t i = 0; i < 16; ++i)
+    {
+        window.m[i] = data[offset + i];
+    }
+    return window;
+}
+
+int CheckJitteredWindow608Alt(const std::vector<float>& data, size_t offset, const Matrix16& expected)
+{
+    const std::optional<Matrix16> back = InvertTestMatrix(WindowAt608Alt(data, offset));
+    if (!back)
+    {
+        return Fail("608alt jittered window invertible");
+    }
+    for (size_t i = 0; i < 16; ++i)
+    {
+        if (!EntryNear496(back->m[i], expected.m[i]))
+        {
+            return Fail("608alt jitter matches direct");
+        }
+    }
+    return 0;
+}
+
+int CheckDirectP608Alt(const std::vector<float>& before, const std::vector<float>& after)
+{
+    for (size_t i = 0; i < 4; ++i)
+    {
+        if (!Near(after[40 + i], before[40 + i] + 0.25f * before[52 + i], 1e-5f)
+            || !Near(after[44 + i], before[44 + i] - 0.5f * before[52 + i], 1e-5f))
+        {
+            return Fail("608alt jitters P rows 0 and 1");
+        }
+    }
+    return 0;
+}
+
+int CheckOutside608AltUnchanged(const std::vector<float>& before, const std::vector<float>& after)
+{
+    for (size_t i = 0; i < after.size(); ++i)
+    {
+        const bool jittered = (i >= 40 && i < 48) || (i >= 92 && i < 124);
+        if (!jittered && after[i] != before[i])
+        {
+            return Fail("608alt keeps other floats");
+        }
+    }
+    return 0;
+}
+
+int TestJitter608Alt(const TestScene& scene)
+{
+    std::vector<float> data = Buffer608Alt(scene);
+    const std::vector<float> before = data;
+    ApplyClipJitter(data, CameraBufferKind::Camera608Alt, {0.25f, -0.5f});
+    if (CheckDirectP608Alt(before, data))
+    {
+        return 1;
+    }
+    if (CheckJitteredWindow608Alt(data, 108, JitteredRows608Alt(scene.viewProjection)))
+    {
+        return 1;
+    }
+    if (CheckJitteredWindow608Alt(data, 92, JitteredRows608Alt(scene.projection)))
+    {
+        return 1;
+    }
+    return CheckOutside608AltUnchanged(before, data);
+}
+
 int TestInverseOverflow(const TestScene& scene)
 {
     std::vector<float> data(64, 1e30f);
@@ -1222,7 +1375,8 @@ int main()
         || TestInverseHitTransposed(*scene) || TestInverseScaled(*scene) || TestInverseSelfReject(*scene)
         || TestInverseReferenceSelect(*scene) || TestInverseNaN(*scene) || TestInverseEmptyReferences(*scene)
         || TestClassify496() || TestReject496() || TestJitter496() || TestClassify4912() || TestReject4912()
-        || TestJitter4912() || TestInverseOverflow(*scene) || TestAffineHit(*scene) || TestAffineHitTransposed(*scene)
+        || TestJitter4912() || TestClassify608Alt(*scene) || TestReject608Alt(*scene) || TestJitter608Alt(*scene)
+        || TestInverseOverflow(*scene) || TestAffineHit(*scene) || TestAffineHitTransposed(*scene)
         || TestAffineInverseReject(*scene) || TestAffineSelfReject(*scene) || TestAffineZeroReject(*scene)
         || TestAffineNaN(*scene) || TestAffineRandomReject(*scene) || TestAffineSparseReject(*scene)
         || TestCornerRayHits() || TestCornerRayReject() || TestCornerRayScaled())

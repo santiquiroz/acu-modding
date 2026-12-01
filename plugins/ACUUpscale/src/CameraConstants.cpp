@@ -275,6 +275,39 @@ bool IsInverseForwardDepthCameraProjection(std::span<const float> data, size_t o
     return IsForwardDepthCameraProjection(inverse, 0, p00, p11);
 }
 
+bool IsInverseCameraProjection(std::span<const float> data, size_t offset, float p00, float p11)
+{
+    if (offset + kMatrixFloats > data.size())
+    {
+        return false;
+    }
+    const float* rows = data.data() + offset;
+    if (!IsFiniteWindow(rows))
+    {
+        return false;
+    }
+    std::array<float, 16> inverse{};
+    if (!InvertWindow(rows, inverse))
+    {
+        return false;
+    }
+    return IsCameraProjection(inverse, 0, p00, p11);
+}
+
+bool IsCamera608Layout(std::span<const float> data, float p00, float p11)
+{
+    return IsCameraProjection(data, kProjection, p00, p11)
+        && IsCameraProjection(data, kViewProjection, p00, p11)
+        && IsNegativeUnitZRow(data.data() + kProjection + 12);
+}
+
+bool IsCamera608AltLayout(std::span<const float> data, float p00, float p11)
+{
+    return IsCameraProjection(data, kProjection, p00, p11)
+        && IsNegativeUnitZRow(data.data() + kProjection + 12)
+        && IsInverseCameraProjection(data, kInverseViewProjection, p00, p11);
+}
+
 bool IsLooseCameraLike(const float* rows, float p00, float p11)
 {
     const float row3 = XyzNorm(rows + 12);
@@ -605,10 +638,13 @@ CameraBufferKind ClassifyCameraBuffer(std::span<const float> data, float p00, fl
 {
     if (data.size() == kFloats608)
     {
-        if (IsCameraProjection(data, kProjection, p00, p11) && IsCameraProjection(data, kViewProjection, p00, p11)
-            && IsNegativeUnitZRow(data.data() + kProjection + 12))
+        if (IsCamera608Layout(data, p00, p11))
         {
             return CameraBufferKind::Camera608;
+        }
+        if (IsCamera608AltLayout(data, p00, p11))
+        {
+            return CameraBufferKind::Camera608Alt;
         }
         return CameraBufferKind::None;
     }
@@ -691,6 +727,17 @@ void ApplyClipJitter(std::span<float> data, CameraBufferKind kind, ClipOffset of
         JitterDirect(data, kProjection, offset);
         JitterDirect(data, kViewProjection, offset);
         JitterDirect(data, kRelativeViewProjection, offset);
+        JitterInverse(data, kInverseProjection, offset);
+        JitterInverse(data, kInverseViewProjection, offset);
+        return;
+    }
+    if (kind == CameraBufferKind::Camera608Alt)
+    {
+        if (data.size() < kInverseViewProjection + kMatrixFloats)
+        {
+            return;
+        }
+        JitterDirect(data, kProjection, offset);
         JitterInverse(data, kInverseProjection, offset);
         JitterInverse(data, kInverseViewProjection, offset);
         return;

@@ -8,6 +8,8 @@ namespace
 {
 constexpr size_t kFloats608 = 152;
 constexpr size_t kFloats208 = 52;
+constexpr size_t kFloats272 = 68;
+constexpr size_t kViewProjection272 = 4;
 constexpr size_t kProjection = 40;
 constexpr size_t kViewProjection = 56;
 constexpr size_t kRelativeViewProjection = 72;
@@ -18,6 +20,14 @@ constexpr size_t kMatrixFloats = 16;
 float XyzNorm(const float* row)
 {
     return std::sqrt(row[0] * row[0] + row[1] * row[1] + row[2] * row[2]);
+}
+
+float XyzDistance(const float* a, const float* b)
+{
+    const float x = a[0] - b[0];
+    const float y = a[1] - b[1];
+    const float z = a[2] - b[2];
+    return std::sqrt(x * x + y * y + z * z);
 }
 
 bool MatchesScale(float actual, float expected)
@@ -89,6 +99,40 @@ bool IsFiniteWindow(const float* window)
     return true;
 }
 
+bool ForwardDepthRowsMatch(const float* rows, float row3)
+{
+    return XyzDistance(rows + 8, rows + 12) <= 1e-3f * row3;
+}
+
+bool ForwardDepthNearTerm(float row2w, float row3w)
+{
+    const float depth = row3w - row2w;
+    return depth > 0.0f && depth < 10.0f;
+}
+
+bool IsForwardDepthCameraProjection(std::span<const float> data, size_t offset, float p00, float p11)
+{
+    if (offset + kMatrixFloats > data.size())
+    {
+        return false;
+    }
+    const float* rows = data.data() + offset;
+    if (!IsFiniteWindow(rows))
+    {
+        return false;
+    }
+    const float row3 = XyzNorm(rows + 12);
+    if (row3 <= 1e-3f)
+    {
+        return false;
+    }
+    if (!ForwardDepthRowsMatch(rows, row3) || !ForwardDepthNearTerm(rows[11], rows[15]))
+    {
+        return false;
+    }
+    return MatchesScale(XyzNorm(rows) / row3, p00) && MatchesScale(XyzNorm(rows + 4) / row3, p11);
+}
+
 bool IsLooseCameraLike(const float* rows, float p00, float p11)
 {
     const float row3 = XyzNorm(rows + 12);
@@ -147,6 +191,12 @@ CameraBufferKind ClassifyCameraBuffer(std::span<const float> data, float p00, fl
     {
         return IsCameraProjection(data, 0, p00, p11) ? CameraBufferKind::ViewProjection208 : CameraBufferKind::None;
     }
+    if (data.size() == kFloats272)
+    {
+        return IsForwardDepthCameraProjection(data, kViewProjection272, p00, p11)
+            ? CameraBufferKind::ViewProjection272
+            : CameraBufferKind::None;
+    }
     return CameraBufferKind::None;
 }
 
@@ -182,6 +232,14 @@ void ApplyClipJitter(std::span<float> data, CameraBufferKind kind, ClipOffset of
             return;
         }
         JitterDirect(data, 0, offset);
+    }
+    if (kind == CameraBufferKind::ViewProjection272)
+    {
+        if (data.size() < kViewProjection272 + kMatrixFloats)
+        {
+            return;
+        }
+        JitterDirect(data, kViewProjection272, offset);
     }
 }
 

@@ -211,6 +211,59 @@ int TestReject(const TestScene& scene)
     return 0;
 }
 
+Matrix16 ForwardDepthMatrix()
+{
+    Matrix16 viewProjection = MultiplyRows(TestProjection(), TestView());
+    viewProjection.m[8] = viewProjection.m[12] * 1.00002f;
+    viewProjection.m[9] = viewProjection.m[13] * 1.00002f;
+    viewProjection.m[10] = viewProjection.m[14] * 1.00002f;
+    viewProjection.m[11] = viewProjection.m[15] - 0.1f;
+    return viewProjection;
+}
+
+int TestClassify272()
+{
+    std::vector<float> data = SentinelBuffer(68);
+    StoreRows(data, 4, ForwardDepthMatrix());
+    if (ClassifyCameraBuffer(data, kP00, kP11) != CameraBufferKind::ViewProjection272)
+    {
+        return Fail("classify 272 buffer");
+    }
+    std::vector<float> shifted = SentinelBuffer(68);
+    StoreRows(shifted, 0, ForwardDepthMatrix());
+    if (ClassifyCameraBuffer(shifted, kP00, kP11) != CameraBufferKind::None)
+    {
+        return Fail("272 only at float 4");
+    }
+    std::vector<float> reversed = SentinelBuffer(68);
+    StoreRows(reversed, 4, MultiplyRows(TestProjection(), TestView()));
+    if (ClassifyCameraBuffer(reversed, kP00, kP11) != CameraBufferKind::None)
+    {
+        return Fail("272 rejects reversed depth");
+    }
+    return 0;
+}
+
+int TestReject272()
+{
+    Matrix16 far = ForwardDepthMatrix();
+    far.m[11] = far.m[15] - 20.0f;
+    std::vector<float> wide = SentinelBuffer(68);
+    StoreRows(wide, 4, far);
+    if (ClassifyCameraBuffer(wide, kP00, kP11) != CameraBufferKind::None)
+    {
+        return Fail("272 rejects wide near term");
+    }
+    std::vector<float> broken = SentinelBuffer(68);
+    StoreRows(broken, 4, ForwardDepthMatrix());
+    broken[10] = std::numeric_limits<float>::quiet_NaN();
+    if (ClassifyCameraBuffer(broken, kP00, kP11) != CameraBufferKind::None)
+    {
+        return Fail("272 rejects NaN window");
+    }
+    return 0;
+}
+
 int CheckNdcShift(const float* beforeRows, const float* afterRows, const std::array<float, 4>& world)
 {
     const std::array<float, 4> before = TransformRows(beforeRows, world[0], world[1], world[2]);
@@ -299,6 +352,30 @@ int TestJitter608(const TestScene& scene)
         if (!InJitteredMatrices(i) && data[i] != scene.buffer608[i])
         {
             return Fail("608 keeps other floats");
+        }
+    }
+    return 0;
+}
+
+int TestJitter272()
+{
+    std::vector<float> data = SentinelBuffer(68);
+    StoreRows(data, 4, ForwardDepthMatrix());
+    const std::vector<float> before = data;
+    ApplyClipJitter(data, CameraBufferKind::ViewProjection272, {0.25f, -0.5f});
+    for (size_t i = 0; i < 4; ++i)
+    {
+        if (!Near(data[4 + i], before[4 + i] + 0.25f * before[16 + i], 1e-5f)
+            || !Near(data[8 + i], before[8 + i] - 0.5f * before[16 + i], 1e-5f))
+        {
+            return Fail("272 jitters rows 0 and 1");
+        }
+    }
+    for (size_t i = 0; i < data.size(); ++i)
+    {
+        if ((i < 4 || i >= 12) && data[i] != before[i])
+        {
+            return Fail("272 keeps other floats");
         }
     }
     return 0;
@@ -434,9 +511,9 @@ int main()
     {
         return Fail("test scene invertible");
     }
-    if (TestClassify(*scene) || TestReject(*scene) || TestJitter208(*scene) || TestJitter608(*scene) || TestPixel()
-        || TestScanRows(*scene) || TestScanTransposed(*scene) || TestScanDepthRow(*scene) || TestScanReject()
-        || TestScanNaN(*scene))
+    if (TestClassify(*scene) || TestReject(*scene) || TestClassify272() || TestReject272() || TestJitter208(*scene)
+        || TestJitter608(*scene) || TestJitter272() || TestPixel() || TestScanRows(*scene) || TestScanTransposed(*scene)
+        || TestScanDepthRow(*scene) || TestScanReject() || TestScanNaN(*scene))
     {
         return 1;
     }

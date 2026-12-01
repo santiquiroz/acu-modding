@@ -28,6 +28,7 @@ namespace
 namespace D = D3D11VtableIndices;
 
 constexpr UINT kBytes208 = 208;
+constexpr UINT kBytes272 = 272;
 constexpr UINT kBytes608 = 608;
 constexpr size_t kFloatsMax = 152;
 constexpr UINT kScanMaxBytes = 65536;
@@ -37,6 +38,7 @@ constexpr size_t kScanTopSizes = 12;
 constexpr size_t kScanTopHits = 32;
 constexpr size_t kScanUnmatched208 = 4;
 constexpr size_t kFloats208 = 52;
+constexpr size_t kFloats272 = 68;
 constexpr size_t kScanMatrixFloats = 16;
 
 void* g_originalMap = nullptr;
@@ -48,10 +50,12 @@ std::atomic<float> g_p00{0.0f};
 std::atomic<float> g_p11{0.0f};
 std::atomic<int> g_camera608{0};
 std::atomic<int> g_vp208{0};
+std::atomic<int> g_vp272{0};
 std::atomic<int> g_viaMap{0};
 std::atomic<int> g_viaUpdate{0};
 std::atomic<int> g_unmatched608{0};
 std::atomic<int> g_unmatched208{0};
+std::atomic<int> g_unmatched272{0};
 
 struct MappedBuffer
 {
@@ -108,7 +112,8 @@ UINT ConstantBufferBytes(ID3D11Resource* resource)
     }
     D3D11_BUFFER_DESC desc{};
     static_cast<ID3D11Buffer*>(resource)->GetDesc(&desc);
-    if ((desc.BindFlags & D3D11_BIND_CONSTANT_BUFFER) == 0 || (desc.ByteWidth != kBytes208 && desc.ByteWidth != kBytes608))
+    if ((desc.BindFlags & D3D11_BIND_CONSTANT_BUFFER) == 0
+        || (desc.ByteWidth != kBytes208 && desc.ByteWidth != kBytes272 && desc.ByteWidth != kBytes608))
     {
         return 0;
     }
@@ -172,6 +177,10 @@ void PatchData(ID3D11DeviceContext* self, std::span<float> data, std::atomic<int
         {
             g_unmatched608.fetch_add(1);
         }
+        else if (data.size() == kFloats272)
+        {
+            g_unmatched272.fetch_add(1);
+        }
         else
         {
             g_unmatched208.fetch_add(1);
@@ -189,9 +198,13 @@ void PatchData(ID3D11DeviceContext* self, std::span<float> data, std::atomic<int
     {
         g_camera608.fetch_add(1);
     }
-    else
+    else if (kind == CameraBufferKind::ViewProjection208)
     {
         g_vp208.fetch_add(1);
+    }
+    else
+    {
+        g_vp272.fetch_add(1);
     }
     viaCounter.fetch_add(1);
 }
@@ -469,7 +482,7 @@ void STDMETHODCALLTYPE HookUnmap(ID3D11DeviceContext* self, ID3D11Resource* reso
         const MappedBuffer mapped = *t_mapped;
         t_mapped.reset();
         ScanMappedUpload(mapped);
-        if (mapped.bytes == kBytes208 || mapped.bytes == kBytes608)
+        if (mapped.bytes == kBytes208 || mapped.bytes == kBytes272 || mapped.bytes == kBytes608)
         {
             PatchData(self, std::span<float>(static_cast<float*>(mapped.data), mapped.bytes / sizeof(float)), g_viaMap);
         }
@@ -557,12 +570,15 @@ std::string TakeStats()
 {
     const int camera608 = g_camera608.exchange(0);
     const int vp208 = g_vp208.exchange(0);
+    const int vp272 = g_vp272.exchange(0);
     const int map = g_viaMap.exchange(0);
     const int update = g_viaUpdate.exchange(0);
     const int unmatched608 = g_unmatched608.exchange(0);
     const int unmatched208 = g_unmatched208.exchange(0);
-    return "camera608 " + std::to_string(camera608) + " vp208 " + std::to_string(vp208) + " via map "
-        + std::to_string(map) + " update " + std::to_string(update) + " unmatched 608/208 "
-        + std::to_string(unmatched608) + "/" + std::to_string(unmatched208);
+    const int unmatched272 = g_unmatched272.exchange(0);
+    return "camera608 " + std::to_string(camera608) + " vp208 " + std::to_string(vp208) + " vp272 "
+        + std::to_string(vp272) + " via map " + std::to_string(map) + " update " + std::to_string(update)
+        + " unmatched 608/208/272 " + std::to_string(unmatched608) + "/" + std::to_string(unmatched208) + "/"
+        + std::to_string(unmatched272);
 }
 }

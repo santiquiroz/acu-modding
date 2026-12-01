@@ -23,6 +23,7 @@ extern const size_t RSSetViewports;
 extern const size_t CopySubresourceRegion;
 extern const size_t CopyResource;
 extern const size_t UpdateSubresource;
+extern const size_t UpdateSubresource1;
 extern const size_t ClearRenderTargetView;
 extern const size_t ClearDepthStencilView;
 extern const size_t ResolveSubresource;

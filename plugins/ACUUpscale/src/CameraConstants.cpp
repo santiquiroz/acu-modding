@@ -533,6 +533,100 @@ void ScanAffineWindow(std::vector<AffineScanHit>& hits, std::span<const float> d
     ScanAffineOrientation(hits, transposed.data(), offset, true, references);
 }
 
+size_t CountSignificantEntries(const float* rows)
+{
+    size_t significant = 0;
+    for (size_t i = 0; i < kMatrixFloats; ++i)
+    {
+        if (std::fabs(static_cast<double>(rows[i])) > 1e-6)
+        {
+            ++significant;
+        }
+    }
+    return significant;
+}
+
+bool HasEnoughSignificantEntries(const float* window, const float* reference)
+{
+    return CountSignificantEntries(window) >= CountSignificantEntries(reference);
+}
+
+bool IsForwardAffineProduct(const float* product)
+{
+    if (!IsFiniteWindow(product))
+    {
+        return false;
+    }
+    const double big = MaxAbsEntry(product);
+    if (!(big > 1e-6))
+    {
+        return false;
+    }
+    if (!IsAffineShape(product, big))
+    {
+        return false;
+    }
+    return !IsInverseProduct(product);
+}
+
+bool IsForwardAffineOfReference(const float* window, const float* inverse, const float* reference)
+{
+    if (!HasEnoughSignificantEntries(window, reference))
+    {
+        return false;
+    }
+    std::array<float, kMatrixFloats> product{};
+    MultiplyWindow(window, inverse, product.data());
+    return IsForwardAffineProduct(product.data());
+}
+
+struct InvertedScanReference
+{
+    std::array<float, kMatrixFloats> inverse{};
+    bool valid = false;
+};
+
+std::vector<InvertedScanReference> InvertScanReferences(std::span<const std::array<float, 16>> references)
+{
+    std::vector<InvertedScanReference> inverted(references.size());
+    for (size_t k = 0; k < references.size(); ++k)
+    {
+        inverted[k].valid = InvertWindow(references[k].data(), inverted[k].inverse);
+    }
+    return inverted;
+}
+
+void ScanForwardAffineOrientation(std::vector<AffineScanHit>& hits, const float* window, size_t offset,
+    bool transposed, std::span<const std::array<float, 16>> references,
+    std::span<const InvertedScanReference> inverted)
+{
+    for (size_t k = 0; k < references.size(); ++k)
+    {
+        if (!inverted[k].valid)
+        {
+            continue;
+        }
+        if (IsForwardAffineOfReference(window, inverted[k].inverse.data(), references[k].data()))
+        {
+            hits.push_back({offset, transposed, k});
+        }
+    }
+}
+
+void ScanForwardAffineWindow(std::vector<AffineScanHit>& hits, std::span<const float> data, size_t offset,
+    std::span<const std::array<float, 16>> references, std::span<const InvertedScanReference> inverted)
+{
+    const float* rows = data.data() + offset;
+    if (!IsFiniteWindow(rows))
+    {
+        return;
+    }
+    ScanForwardAffineOrientation(hits, rows, offset, false, references, inverted);
+    std::array<float, kMatrixFloats> transposed{};
+    TransposeWindow(rows, transposed.data());
+    ScanForwardAffineOrientation(hits, transposed.data(), offset, true, references, inverted);
+}
+
 double CornerRayLength(const float* ray)
 {
     const double x = static_cast<double>(ray[0]);
@@ -701,6 +795,18 @@ std::vector<AffineScanHit> ScanScreenToAffine(
     for (size_t offset = 0; offset + kMatrixFloats <= data.size(); offset += 4)
     {
         ScanAffineWindow(hits, data, offset, references);
+    }
+    return hits;
+}
+
+std::vector<AffineScanHit> ScanForwardAffine(
+    std::span<const float> data, std::span<const std::array<float, 16>> references)
+{
+    std::vector<AffineScanHit> hits;
+    const std::vector<InvertedScanReference> inverted = InvertScanReferences(references);
+    for (size_t offset = 0; offset + kMatrixFloats <= data.size(); offset += 4)
+    {
+        ScanForwardAffineWindow(hits, data, offset, references, inverted);
     }
     return hits;
 }

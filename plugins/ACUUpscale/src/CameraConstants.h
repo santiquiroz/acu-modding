@@ -54,6 +54,8 @@ std::vector<InverseScanHit> ScanInverseOf(
     std::span<const float> data, std::span<const std::array<float, 16>> references);
 std::vector<AffineScanHit> ScanScreenToAffine(
     std::span<const float> data, std::span<const std::array<float, 16>> references);
+std::vector<AffineScanHit> ScanForwardAffine(
+    std::span<const float> data, std::span<const std::array<float, 16>> references);
 std::vector<CornerRayHit> ScanCornerRays(
     std::span<const float> data, std::span<const std::array<float, 16>> references);
 void ApplyClipJitter(std::span<float> data, CameraBufferKind kind, ClipOffset offset);

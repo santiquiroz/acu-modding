@@ -1,10 +1,11 @@
 #define CINTERFACE
 #define D3D11_NO_HELPERS
-#include <d3d11.h>
+#include <d3d11_1.h>
 
 #include "D3D11VtableIndices.h"
 
 #define D3D11_VTABLE_INDEX(method) (offsetof(ID3D11DeviceContextVtbl, method) / sizeof(void*))
+#define D3D11_VTABLE_INDEX1(method) (offsetof(ID3D11DeviceContext1Vtbl, method) / sizeof(void*))
 
 namespace D3D11VtableIndices
 {
@@ -27,6 +28,7 @@ const size_t RSSetViewports = D3D11_VTABLE_INDEX(RSSetViewports);
 const size_t CopySubresourceRegion = D3D11_VTABLE_INDEX(CopySubresourceRegion);
 const size_t CopyResource = D3D11_VTABLE_INDEX(CopyResource);
 const size_t UpdateSubresource = D3D11_VTABLE_INDEX(UpdateSubresource);
+const size_t UpdateSubresource1 = D3D11_VTABLE_INDEX1(UpdateSubresource1);
 const size_t ClearRenderTargetView = D3D11_VTABLE_INDEX(ClearRenderTargetView);
 const size_t ClearDepthStencilView = D3D11_VTABLE_INDEX(ClearDepthStencilView);
 const size_t ResolveSubresource = D3D11_VTABLE_INDEX(ResolveSubresource);

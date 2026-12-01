@@ -1275,6 +1275,304 @@ int TestAffineSparseReject(const TestScene& scene)
     return 0;
 }
 
+Matrix16 TestScreenScale()
+{
+    Matrix16 scale{};
+    scale.m[0] = 0.5f;
+    scale.m[3] = 0.5f;
+    scale.m[5] = -0.5f;
+    scale.m[7] = 0.5f;
+    scale.m[10] = 1.0f;
+    scale.m[15] = 1.0f;
+    return scale;
+}
+
+Matrix16 TestPixelScale()
+{
+    Matrix16 scale{};
+    scale.m[0] = 880.0f;
+    scale.m[5] = 495.0f;
+    scale.m[10] = 1.0f;
+    scale.m[15] = 1.0f;
+    return scale;
+}
+
+bool HasForwardAffineHit(
+    const std::vector<AffineScanHit>& hits, size_t offset, bool transposed, size_t reference)
+{
+    for (const AffineScanHit& hit : hits)
+    {
+        if (hit.offset == offset && hit.transposed == transposed && hit.reference == reference)
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+int TestForwardAffineHit(const TestScene& scene)
+{
+    const Matrix16 combined = MultiplyRows(TestScreenScale(), scene.viewProjection);
+    std::vector<float> data(64, 0.0f);
+    StoreRows(data, 20, combined);
+    std::array<std::array<float, 16>, 1> references{ToFloatArray(scene.viewProjection)};
+    const std::vector<AffineScanHit> hits = ScanForwardAffine(data, references);
+    if (hits.size() != 1)
+    {
+        return Fail("forward affine finds one hit");
+    }
+    const AffineScanHit& hit = hits[0];
+    if (hit.offset != 20 || hit.transposed || hit.reference != 0)
+    {
+        return Fail("forward affine hit fields");
+    }
+    return 0;
+}
+
+int TestForwardAffineHitTransposed(const TestScene& scene)
+{
+    const Matrix16 combined = MultiplyRows(TestScreenScale(), scene.viewProjection);
+    std::vector<float> data(64, 0.0f);
+    StoreRows(data, 20, Transposed(combined));
+    std::array<std::array<float, 16>, 1> references{ToFloatArray(scene.viewProjection)};
+    const std::vector<AffineScanHit> hits = ScanForwardAffine(data, references);
+    if (hits.size() != 1)
+    {
+        return Fail("forward affine finds transposed hit");
+    }
+    const AffineScanHit& hit = hits[0];
+    if (hit.offset != 20 || !hit.transposed || hit.reference != 0)
+    {
+        return Fail("forward affine transposed hit fields");
+    }
+    return 0;
+}
+
+int TestForwardAffineProjection(const TestScene& scene)
+{
+    const Matrix16 combined = MultiplyRows(TestScreenScale(), scene.projection);
+    std::vector<float> data(64, 0.0f);
+    StoreRows(data, 20, combined);
+    std::array<std::array<float, 16>, 1> references{ToFloatArray(scene.projection)};
+    const std::vector<AffineScanHit> hits = ScanForwardAffine(data, references);
+    if (!HasForwardAffineHit(hits, 20, false, 0))
+    {
+        return Fail("forward affine finds S*P hit");
+    }
+    for (const AffineScanHit& hit : hits)
+    {
+        if (hit.offset != 20)
+        {
+            return Fail("forward affine S*P only at matrix");
+        }
+    }
+    return 0;
+}
+
+int TestForwardAffinePixelScaled(const TestScene& scene)
+{
+    const Matrix16 combined
+        = MultiplyRows(TestPixelScale(), MultiplyRows(TestScreenScale(), scene.viewProjection));
+    std::vector<float> data(64, 0.0f);
+    StoreRows(data, 20, combined);
+    std::array<std::array<float, 16>, 1> references{ToFloatArray(scene.viewProjection)};
+    const std::vector<AffineScanHit> hits = ScanForwardAffine(data, references);
+    if (hits.size() != 1)
+    {
+        return Fail("forward affine finds pixel-scaled hit");
+    }
+    const AffineScanHit& hit = hits[0];
+    if (hit.offset != 20 || hit.transposed || hit.reference != 0)
+    {
+        return Fail("forward affine pixel-scaled hit fields");
+    }
+    return 0;
+}
+
+int TestForwardAffineSelfReject(const TestScene& scene)
+{
+    std::vector<float> data(64, 0.0f);
+    StoreRows(data, 20, scene.viewProjection);
+    std::array<std::array<float, 16>, 1> references{ToFloatArray(scene.viewProjection)};
+    if (!ScanForwardAffine(data, references).empty())
+    {
+        return Fail("VP itself is no forward affine hit");
+    }
+    return 0;
+}
+
+int TestForwardAffinePermutationReject(const TestScene& scene)
+{
+    Matrix16 permutation{};
+    permutation.m[0] = 1.0f;
+    permutation.m[6] = 1.0f;
+    permutation.m[9] = 1.0f;
+    permutation.m[15] = 1.0f;
+    std::vector<float> data(64, 0.0f);
+    StoreRows(data, 20, permutation);
+    std::array<std::array<float, 16>, 1> references{ToFloatArray(scene.viewProjection)};
+    if (!ScanForwardAffine(data, references).empty())
+    {
+        return Fail("forward affine rejects permutation");
+    }
+    return 0;
+}
+
+int TestForwardAffineZeroReject(const TestScene& scene)
+{
+    std::vector<float> data(64, 0.0f);
+    std::array<std::array<float, 16>, 1> references{ToFloatArray(scene.viewProjection)};
+    if (!ScanForwardAffine(data, references).empty())
+    {
+        return Fail("forward affine rejects zeros");
+    }
+    return 0;
+}
+
+int TestForwardAffineNaN(const TestScene& scene)
+{
+    const Matrix16 combined = MultiplyRows(TestScreenScale(), scene.viewProjection);
+    std::vector<float> data(64, 0.0f);
+    StoreRows(data, 20, combined);
+    data[25] = std::numeric_limits<float>::quiet_NaN();
+    std::array<std::array<float, 16>, 1> references{ToFloatArray(scene.viewProjection)};
+    for (const AffineScanHit& hit : ScanForwardAffine(data, references))
+    {
+        if (hit.offset == 20)
+        {
+            return Fail("forward affine skips NaN window");
+        }
+    }
+    return 0;
+}
+
+using AugmentedDouble = std::array<std::array<double, 8>, 4>;
+
+void AugmentDoubleMatrix(AugmentedDouble& augmented, const Matrix16& matrix)
+{
+    for (size_t row = 0; row < 4; ++row)
+    {
+        for (size_t column = 0; column < 4; ++column)
+        {
+            augmented[row][column] = static_cast<double>(matrix.m[row * 4 + column]);
+            augmented[row][4 + column] = (row == column) ? 1.0 : 0.0;
+        }
+    }
+}
+
+size_t DoublePivotRow(const AugmentedDouble& augmented, size_t column)
+{
+    size_t pivot = column;
+    for (size_t row = column + 1; row < 4; ++row)
+    {
+        if (std::fabs(augmented[row][column]) > std::fabs(augmented[pivot][column]))
+        {
+            pivot = row;
+        }
+    }
+    return pivot;
+}
+
+void SwapDoubleRows(AugmentedDouble& augmented, size_t a, size_t b)
+{
+    for (size_t k = 0; k < 8; ++k)
+    {
+        const double temp = augmented[a][k];
+        augmented[a][k] = augmented[b][k];
+        augmented[b][k] = temp;
+    }
+}
+
+void NormalizeDoublePivot(AugmentedDouble& augmented, size_t column)
+{
+    const double divisor = augmented[column][column];
+    for (size_t k = 0; k < 8; ++k)
+    {
+        augmented[column][k] /= divisor;
+    }
+}
+
+void EliminateDoubleColumn(AugmentedDouble& augmented, size_t column)
+{
+    for (size_t row = 0; row < 4; ++row)
+    {
+        if (row == column)
+        {
+            continue;
+        }
+        const double factor = augmented[row][column];
+        for (size_t k = 0; k < 8; ++k)
+        {
+            augmented[row][k] -= factor * augmented[column][k];
+        }
+    }
+}
+
+bool StepDoubleColumn(AugmentedDouble& augmented, size_t column)
+{
+    const size_t pivot = DoublePivotRow(augmented, column);
+    if (std::fabs(augmented[pivot][column]) <= 1e-12)
+    {
+        return false;
+    }
+    SwapDoubleRows(augmented, column, pivot);
+    NormalizeDoublePivot(augmented, column);
+    EliminateDoubleColumn(augmented, column);
+    return true;
+}
+
+std::optional<Matrix16> InvertTestDouble(const Matrix16& matrix)
+{
+    AugmentedDouble augmented{};
+    AugmentDoubleMatrix(augmented, matrix);
+    for (size_t column = 0; column < 4; ++column)
+    {
+        if (!StepDoubleColumn(augmented, column))
+        {
+            return std::nullopt;
+        }
+    }
+    Matrix16 result{};
+    for (size_t row = 0; row < 4; ++row)
+    {
+        for (size_t column = 0; column < 4; ++column)
+        {
+            result.m[row * 4 + column] = static_cast<float>(augmented[row][4 + column]);
+        }
+    }
+    return result;
+}
+
+int TestForwardAffineInverseReject(const TestScene& scene)
+{
+    const std::optional<Matrix16> inverse = InvertTestDouble(scene.viewProjection);
+    if (!inverse)
+    {
+        return Fail("forward affine helper inverts VP");
+    }
+    std::vector<float> data(64, 0.0f);
+    StoreRows(data, 20, *inverse);
+    std::array<std::array<float, 16>, 1> references{ToFloatArray(scene.viewProjection)};
+    if (!ScanForwardAffine(data, references).empty())
+    {
+        return Fail("inverse(VP) is no forward affine hit");
+    }
+    return 0;
+}
+
+int TestForwardAffineSingularReference(const TestScene& scene)
+{
+    const Matrix16 combined = MultiplyRows(TestScreenScale(), scene.viewProjection);
+    std::vector<float> data(64, 0.0f);
+    StoreRows(data, 20, combined);
+    std::array<std::array<float, 16>, 1> references{};
+    if (!ScanForwardAffine(data, references).empty())
+    {
+        return Fail("forward affine skips singular reference");
+    }
+    return 0;
+}
+
 float CornerRayForward()
 {
     return TestProjection().m[14] > 0.0f ? 1.0f : -1.0f;
@@ -1379,7 +1677,12 @@ int main()
         || TestInverseOverflow(*scene) || TestAffineHit(*scene) || TestAffineHitTransposed(*scene)
         || TestAffineInverseReject(*scene) || TestAffineSelfReject(*scene) || TestAffineZeroReject(*scene)
         || TestAffineNaN(*scene) || TestAffineRandomReject(*scene) || TestAffineSparseReject(*scene)
-        || TestCornerRayHits() || TestCornerRayReject() || TestCornerRayScaled())
+        || TestForwardAffineHit(*scene) || TestForwardAffineHitTransposed(*scene) || TestForwardAffineProjection(*scene)
+        || TestForwardAffinePixelScaled(*scene) || TestForwardAffineSelfReject(*scene)
+        || TestForwardAffinePermutationReject(*scene) || TestForwardAffineZeroReject(*scene)
+        || TestForwardAffineNaN(*scene) || TestForwardAffineInverseReject(*scene)
+        || TestForwardAffineSingularReference(*scene) || TestCornerRayHits() || TestCornerRayReject()
+        || TestCornerRayScaled())
     {
         return 1;
     }

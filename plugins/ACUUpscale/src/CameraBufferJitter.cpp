@@ -37,8 +37,11 @@ constexpr UINT kBytes496 = 496;
 constexpr UINT kBytes4912 = 4912;
 constexpr UINT kBytes608 = 608;
 constexpr UINT kBytes128 = 128;
+constexpr UINT kBytes112 = 112;
+constexpr UINT kBytes5200 = 5200;
+constexpr UINT kBytes7008 = 7008;
 constexpr size_t kFloatsMax = 152;
-constexpr size_t kCopyFloatsMax = 1228;
+constexpr size_t kCopyFloatsMax = 1752;
 constexpr UINT kScanMaxBytes = 65536;  // 1 MiB stalled the game: big dynamic buffers are mapped many times per frame
 constexpr int kScanPollFrames = 30;
 constexpr int kScanWindowFrames = 60;
@@ -79,6 +82,9 @@ std::atomic<int> g_vp272{0};
 std::atomic<int> g_inv496{0};
 std::atomic<int> g_vp4912{0};
 std::atomic<int> g_pixel128{0};
+std::atomic<int> g_tan112{0};
+std::atomic<int> g_tile7008{0};
+std::atomic<int> g_tile5200{0};
 std::atomic<int> g_viaMap{0};
 std::atomic<int> g_viaUpdate{0};
 std::atomic<int> g_unmatched608{0};
@@ -220,6 +226,13 @@ std::atomic<int> g_scanFrame{0};
 std::vector<uint8_t> g_dumpBuffer;
 size_t g_dumpRecords = 0;
 
+bool IsPatchedConstantBufferSize(UINT bytes)
+{
+    return bytes == kBytes208 || bytes == kBytes272 || bytes == kBytes496 || bytes == kBytes4912
+        || bytes == kBytes608 || bytes == kBytes128 || bytes == kBytes112 || bytes == kBytes5200
+        || bytes == kBytes7008;
+}
+
 UINT ConstantBufferBytes(ID3D11Resource* resource)
 {
     if (!resource)
@@ -234,9 +247,7 @@ UINT ConstantBufferBytes(ID3D11Resource* resource)
     }
     D3D11_BUFFER_DESC desc{};
     static_cast<ID3D11Buffer*>(resource)->GetDesc(&desc);
-    if ((desc.BindFlags & D3D11_BIND_CONSTANT_BUFFER) == 0
-        || (desc.ByteWidth != kBytes208 && desc.ByteWidth != kBytes272 && desc.ByteWidth != kBytes496
-            && desc.ByteWidth != kBytes4912 && desc.ByteWidth != kBytes608 && desc.ByteWidth != kBytes128))
+    if ((desc.BindFlags & D3D11_BIND_CONSTANT_BUFFER) == 0 || !IsPatchedConstantBufferSize(desc.ByteWidth))
     {
         return 0;
     }
@@ -363,6 +374,22 @@ void TallyUnmatched(size_t floatCount)
     }
 }
 
+void TallyPatchedTanFrustum(CameraBufferKind kind)
+{
+    if (kind == CameraBufferKind::TanFrustum112)
+    {
+        g_tan112.fetch_add(1);
+    }
+    else if (kind == CameraBufferKind::TileLighting7008)
+    {
+        g_tile7008.fetch_add(1);
+    }
+    else if (kind == CameraBufferKind::TileLighting5200)
+    {
+        g_tile5200.fetch_add(1);
+    }
+}
+
 void TallyPatched(CameraBufferKind kind)
 {
     if (kind == CameraBufferKind::Camera608)
@@ -392,6 +419,10 @@ void TallyPatched(CameraBufferKind kind)
     else if (kind == CameraBufferKind::ScreenViewProjection128)
     {
         g_pixel128.fetch_add(1);
+    }
+    else
+    {
+        TallyPatchedTanFrustum(kind);
     }
 }
 
@@ -1372,9 +1403,7 @@ void STDMETHODCALLTYPE HookUnmap(ID3D11DeviceContext* self, ID3D11Resource* reso
         const MappedBuffer mapped = *t_mapped;
         t_mapped.reset();
         ScanMappedUpload(mapped);
-        if (mapped.constant
-            && (mapped.bytes == kBytes208 || mapped.bytes == kBytes272 || mapped.bytes == kBytes496
-                || mapped.bytes == kBytes4912 || mapped.bytes == kBytes608 || mapped.bytes == kBytes128))
+        if (mapped.constant && IsPatchedConstantBufferSize(mapped.bytes))
         {
             PatchData(self, std::span<float>(static_cast<float*>(mapped.data), mapped.bytes / sizeof(float)), g_viaMap);
         }
@@ -1504,6 +1533,9 @@ std::string TakeStats()
     const int inv496 = g_inv496.exchange(0);
     const int vp4912 = g_vp4912.exchange(0);
     const int px128 = g_pixel128.exchange(0);
+    const int tan112 = g_tan112.exchange(0);
+    const int tile7008 = g_tile7008.exchange(0);
+    const int tile5200 = g_tile5200.exchange(0);
     const int map = g_viaMap.exchange(0);
     const int update = g_viaUpdate.exchange(0);
     const int unmatched608 = g_unmatched608.exchange(0);
@@ -1514,7 +1546,9 @@ std::string TakeStats()
     const int unmatched128 = g_unmatched128.exchange(0);
     return "camera608 " + std::to_string(camera608) + " alt608 " + std::to_string(alt608) + " vp208 "
         + std::to_string(vp208) + " vp272 " + std::to_string(vp272) + " inv496 " + std::to_string(inv496) + " vp4912 "
-        + std::to_string(vp4912) + " px128 " + std::to_string(px128) + " via map " + std::to_string(map) + " update "
+        + std::to_string(vp4912) + " px128 " + std::to_string(px128) + " tan112 " + std::to_string(tan112)
+        + " tile7008 " + std::to_string(tile7008) + " tile5200 " + std::to_string(tile5200) + " via map "
+        + std::to_string(map) + " update "
         + std::to_string(update) + " unmatched 608/208/272/496/4912/128 " + std::to_string(unmatched608) + "/"
         + std::to_string(unmatched208) + "/" + std::to_string(unmatched272) + "/" + std::to_string(unmatched496) + "/"
         + std::to_string(unmatched4912) + "/" + std::to_string(unmatched128);

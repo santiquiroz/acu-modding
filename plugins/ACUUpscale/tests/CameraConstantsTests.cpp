@@ -1857,6 +1857,256 @@ int TestJitter128()
     }
     return TestJitter128Scale(PixelScreenScaleYFlipped128());
 }
+
+std::vector<float> Tan112Buffer()
+{
+    std::vector<float> data = SentinelBuffer(28);
+    data[0] = 0.026777f;
+    data[1] = 0.026777f;
+    data[2] = -1.0f / kP00;
+    data[3] = -1.0f / kP11;
+    data[4] = 1.0f / kP00;
+    data[5] = 1.0f / kP11;
+    data[6] = 4500.0f;
+    data[7] = 0.0f;
+    return data;
+}
+
+std::vector<float> Tile7008Buffer()
+{
+    std::vector<float> data = SentinelBuffer(1752);
+    data[4] = -1.0f / kP00;
+    data[5] = -1.0f / kP11;
+    data[6] = 0.013389f;
+    data[7] = 0.013389f;
+    data[8] = 0.018182f;
+    data[9] = -0.032323f;
+    data[10] = -0.999716f;
+    data[11] = 1.000505f;
+    return data;
+}
+
+std::vector<float> Tile5200Buffer()
+{
+    std::vector<float> data = SentinelBuffer(1300);
+    data[1280] = -1.0f / kP00;
+    data[1281] = -1.0f / kP11;
+    data[1282] = 0.013389f;
+    data[1283] = 0.013389f;
+    data[1284] = -1.0f / kP00;
+    data[1285] = -1.0f / kP11;
+    data[1286] = 0.000837f;
+    data[1287] = 0.000837f;
+    data[1292] = 0.018182f;
+    data[1293] = -0.032323f;
+    data[1294] = -0.999716f;
+    data[1295] = 1.000505f;
+    return data;
+}
+
+int TestClassify112()
+{
+    if (ClassifyCameraBuffer(Tan112Buffer(), kP00, kP11) != CameraBufferKind::TanFrustum112)
+    {
+        return Fail("classify 112 buffer");
+    }
+    return 0;
+}
+
+int TestReject112Size()
+{
+    std::vector<float> wide = SentinelBuffer(32);
+    const std::vector<float> narrow = Tan112Buffer();
+    for (size_t i = 0; i < 8; ++i)
+    {
+        wide[i] = narrow[i];
+    }
+    if (ClassifyCameraBuffer(wide, kP00, kP11) == CameraBufferKind::TanFrustum112)
+    {
+        return Fail("112 values in 128 size are no tan frustum");
+    }
+    return 0;
+}
+
+int TestReject112()
+{
+    std::vector<float> max = Tan112Buffer();
+    max[4] = 0.9f / kP00;
+    if (ClassifyCameraBuffer(max, kP00, kP11) != CameraBufferKind::None)
+    {
+        return Fail("112 rejects wrong max");
+    }
+    std::vector<float> nan = Tan112Buffer();
+    nan[3] = std::numeric_limits<float>::quiet_NaN();
+    if (ClassifyCameraBuffer(nan, kP00, kP11) != CameraBufferKind::None)
+    {
+        return Fail("112 rejects NaN start");
+    }
+    return TestReject112Size();
+}
+
+int TestClassify7008()
+{
+    if (ClassifyCameraBuffer(Tile7008Buffer(), kP00, kP11) != CameraBufferKind::TileLighting7008)
+    {
+        return Fail("classify 7008 buffer");
+    }
+    return 0;
+}
+
+int TestReject7008()
+{
+    std::vector<float> data = Tile7008Buffer();
+    data[7] = 0.02f;
+    if (ClassifyCameraBuffer(data, kP00, kP11) != CameraBufferKind::None)
+    {
+        return Fail("7008 rejects split step");
+    }
+    return 0;
+}
+
+int TestClassify5200()
+{
+    if (ClassifyCameraBuffer(Tile5200Buffer(), kP00, kP11) != CameraBufferKind::TileLighting5200)
+    {
+        return Fail("classify 5200 buffer");
+    }
+    return 0;
+}
+
+int TestReject5200()
+{
+    std::vector<float> data = SentinelBuffer(1300);
+    data[1280] = -1.0f / kP00;
+    data[1281] = -1.0f / kP11;
+    data[1282] = 0.013389f;
+    data[1283] = 0.013389f;
+    if (ClassifyCameraBuffer(data, kP00, kP11) != CameraBufferKind::None)
+    {
+        return Fail("5200 needs both pairs");
+    }
+    return 0;
+}
+
+int CheckJittered112(const std::vector<float>& data)
+{
+    if (!Near(data[2], -1.0f / kP00 - 0.25f / kP00, 1e-6f)
+        || !Near(data[3], -1.0f / kP11 - 0.5f / kP11, 1e-6f)
+        || !Near(data[4], 1.0f / kP00 - 0.25f / kP00, 1e-6f)
+        || !Near(data[5], 1.0f / kP11 - 0.5f / kP11, 1e-6f))
+    {
+        return Fail("112 jitters tan edges");
+    }
+    return 0;
+}
+
+int CheckOutside112Unchanged(const std::vector<float>& before, const std::vector<float>& after)
+{
+    for (size_t i = 0; i < after.size(); ++i)
+    {
+        if (i >= 2 && i < 6)
+        {
+            continue;
+        }
+        if (after[i] != before[i])
+        {
+            return Fail("112 keeps other floats");
+        }
+    }
+    return 0;
+}
+
+int TestJitter112()
+{
+    std::vector<float> data = Tan112Buffer();
+    const std::vector<float> before = data;
+    ApplyClipJitter(data, CameraBufferKind::TanFrustum112, {0.25f, -0.5f});
+    if (CheckJittered112(data))
+    {
+        return 1;
+    }
+    return CheckOutside112Unchanged(before, data);
+}
+
+int CheckJittered7008(const std::vector<float>& data)
+{
+    if (!Near(data[4], -1.25f / kP00, 1e-6f) || !Near(data[5], -1.5f / kP11, 1e-6f))
+    {
+        return Fail("7008 jitters tan start");
+    }
+    return 0;
+}
+
+int CheckOutside7008Unchanged(const std::vector<float>& before, const std::vector<float>& after)
+{
+    for (size_t i = 0; i < after.size(); ++i)
+    {
+        if (i == 4 || i == 5)
+        {
+            continue;
+        }
+        if (after[i] != before[i])
+        {
+            return Fail("7008 keeps other floats");
+        }
+    }
+    return 0;
+}
+
+int TestJitter7008()
+{
+    std::vector<float> data = Tile7008Buffer();
+    const std::vector<float> before = data;
+    ApplyClipJitter(data, CameraBufferKind::TileLighting7008, {0.25f, -0.5f});
+    if (CheckJittered7008(data))
+    {
+        return 1;
+    }
+    return CheckOutside7008Unchanged(before, data);
+}
+
+int CheckJittered5200(const std::vector<float>& data)
+{
+    if (!Near(data[1280], -1.25f / kP00, 1e-6f) || !Near(data[1281], -1.5f / kP11, 1e-6f)
+        || !Near(data[1284], -1.25f / kP00, 1e-6f) || !Near(data[1285], -1.5f / kP11, 1e-6f))
+    {
+        return Fail("5200 jitters tan starts");
+    }
+    return 0;
+}
+
+bool IsJittered5200(size_t i)
+{
+    return i == 1280 || i == 1281 || i == 1284 || i == 1285;
+}
+
+int CheckOutside5200Unchanged(const std::vector<float>& before, const std::vector<float>& after)
+{
+    for (size_t i = 0; i < after.size(); ++i)
+    {
+        if (IsJittered5200(i))
+        {
+            continue;
+        }
+        if (after[i] != before[i])
+        {
+            return Fail("5200 keeps other floats");
+        }
+    }
+    return 0;
+}
+
+int TestJitter5200()
+{
+    std::vector<float> data = Tile5200Buffer();
+    const std::vector<float> before = data;
+    ApplyClipJitter(data, CameraBufferKind::TileLighting5200, {0.25f, -0.5f});
+    if (CheckJittered5200(data))
+    {
+        return 1;
+    }
+    return CheckOutside5200Unchanged(before, data);
+}
 }
 
 int main()
@@ -1881,7 +2131,9 @@ int main()
         || TestForwardAffinePermutationReject(*scene) || TestForwardAffineZeroReject(*scene)
         || TestForwardAffineNaN(*scene) || TestForwardAffineInverseReject(*scene)
         || TestForwardAffineSingularReference(*scene) || TestCornerRayHits() || TestCornerRayReject()
-        || TestCornerRayScaled() || TestClassify128() || TestReject128() || TestJitter128())
+        || TestCornerRayScaled() || TestClassify128() || TestReject128() || TestJitter128()
+        || TestClassify112() || TestReject112() || TestJitter112() || TestClassify7008() || TestReject7008()
+        || TestJitter7008() || TestClassify5200() || TestReject5200() || TestJitter5200())
     {
         return 1;
     }

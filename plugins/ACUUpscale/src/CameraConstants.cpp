@@ -12,9 +12,19 @@ constexpr size_t kFloats272 = 68;
 constexpr size_t kFloats496 = 124;
 constexpr size_t kFloats4912 = 1228;
 constexpr size_t kFloats128 = 32;
+constexpr size_t kFloats112 = 28;
+constexpr size_t kFloats7008 = 1752;
+constexpr size_t kFloats5200 = 1300;
 constexpr size_t kViewProjection272 = 4;
 constexpr size_t kInverseViewProjection496 = 44;
 constexpr size_t kViewProjection4912 = 1192;
+constexpr size_t kTan112Start = 2;
+constexpr size_t kTan112Max = 4;
+constexpr size_t kTile7008Start = 4;
+constexpr size_t kTile7008Step = 6;
+constexpr size_t kTile5200Start0 = 1280;
+constexpr size_t kTile5200Step0 = 1282;
+constexpr size_t kTile5200Start1 = 1284;
 constexpr size_t kProjection = 40;
 constexpr size_t kViewProjection = 56;
 constexpr size_t kRelativeViewProjection = 72;
@@ -187,6 +197,44 @@ void JitterInverse(std::span<float> data, size_t offset, ClipOffset jitter)
     for (size_t row = 0; row < 4; ++row)
     {
         data[offset + row * 4 + 3] -= jitter.x * data[offset + row * 4] + jitter.y * data[offset + row * 4 + 1];
+    }
+}
+
+void JitterTanStart(std::span<float> data, size_t offset, ClipOffset jitter)
+{
+    const float magX = std::fabs(data[offset]);
+    const float magY = std::fabs(data[offset + 1]);
+    data[offset] -= jitter.x * magX;
+    data[offset + 1] += jitter.y * magY;
+}
+
+void ApplyTanTileJitter(std::span<float> data, CameraBufferKind kind, ClipOffset jitter)
+{
+    if (kind == CameraBufferKind::TanFrustum112)
+    {
+        if (data.size() < kTan112Max + 2)
+        {
+            return;
+        }
+        JitterTanStart(data, kTan112Start, jitter);
+        JitterTanStart(data, kTan112Max, jitter);
+    }
+    if (kind == CameraBufferKind::TileLighting7008)
+    {
+        if (data.size() < kTile7008Start + 2)
+        {
+            return;
+        }
+        JitterTanStart(data, kTile7008Start, jitter);
+    }
+    if (kind == CameraBufferKind::TileLighting5200)
+    {
+        if (data.size() < kTile5200Start1 + 2)
+        {
+            return;
+        }
+        JitterTanStart(data, kTile5200Start0, jitter);
+        JitterTanStart(data, kTile5200Start1, jitter);
     }
 }
 
@@ -433,6 +481,84 @@ bool IsCamera608AltLayout(std::span<const float> data, float p00, float p11)
     return IsCameraProjection(data, kProjection, p00, p11)
         && IsNegativeUnitZRow(data.data() + kProjection + 12)
         && IsInverseCameraProjection(data, kInverseViewProjection, p00, p11);
+}
+
+bool TanNear(float actual, float expected)
+{
+    return std::fabs(actual - expected) <= 1e-4f * std::fabs(expected);
+}
+
+bool MatchesTanPair(std::span<const float> data, size_t offset, float expectedX, float expectedY)
+{
+    if (offset + 2 > data.size())
+    {
+        return false;
+    }
+    const float x = data[offset];
+    const float y = data[offset + 1];
+    return std::isfinite(x) && std::isfinite(y) && TanNear(x, expectedX) && TanNear(y, expectedY);
+}
+
+bool MatchesTanStart(std::span<const float> data, size_t offset, float p00, float p11)
+{
+    return p00 != 0.0f && p11 != 0.0f && MatchesTanPair(data, offset, -1.0f / p00, -1.0f / p11);
+}
+
+bool MatchesTanEnd(std::span<const float> data, size_t offset, float p00, float p11)
+{
+    return p00 != 0.0f && p11 != 0.0f && MatchesTanPair(data, offset, 1.0f / p00, 1.0f / p11);
+}
+
+bool MatchesTanStep(std::span<const float> data, size_t offset)
+{
+    if (offset + 2 > data.size())
+    {
+        return false;
+    }
+    const float stepX = data[offset];
+    const float stepY = data[offset + 1];
+    if (!std::isfinite(stepX) || !std::isfinite(stepY))
+    {
+        return false;
+    }
+    if (!(stepX > 0.0f))
+    {
+        return false;
+    }
+    return std::fabs(stepX - stepY) <= 1e-4f * stepX;
+}
+
+bool IsTanFrustum112(std::span<const float> data, float p00, float p11)
+{
+    return MatchesTanStart(data, kTan112Start, p00, p11) && MatchesTanEnd(data, kTan112Max, p00, p11);
+}
+
+bool IsTileLighting7008(std::span<const float> data, float p00, float p11)
+{
+    return MatchesTanStart(data, kTile7008Start, p00, p11) && MatchesTanStep(data, kTile7008Step);
+}
+
+bool IsTileLighting5200(std::span<const float> data, float p00, float p11)
+{
+    return MatchesTanStart(data, kTile5200Start0, p00, p11) && MatchesTanStep(data, kTile5200Step0)
+        && MatchesTanStart(data, kTile5200Start1, p00, p11) && MatchesTanStep(data, kTile5200Start1 + 2);
+}
+
+CameraBufferKind ClassifyTanTileBuffer(std::span<const float> data, float p00, float p11)
+{
+    if (data.size() == kFloats112)
+    {
+        return IsTanFrustum112(data, p00, p11) ? CameraBufferKind::TanFrustum112 : CameraBufferKind::None;
+    }
+    if (data.size() == kFloats7008)
+    {
+        return IsTileLighting7008(data, p00, p11) ? CameraBufferKind::TileLighting7008 : CameraBufferKind::None;
+    }
+    if (data.size() == kFloats5200)
+    {
+        return IsTileLighting5200(data, p00, p11) ? CameraBufferKind::TileLighting5200 : CameraBufferKind::None;
+    }
+    return CameraBufferKind::None;
 }
 
 bool IsLooseCameraLike(const float* rows, float p00, float p11)
@@ -896,7 +1022,7 @@ CameraBufferKind ClassifyCameraBuffer(std::span<const float> data, float p00, fl
         return IsScreenScaledCameraProjection(data, 0, p00, p11) ? CameraBufferKind::ScreenViewProjection128
                                                                 : CameraBufferKind::None;
     }
-    return CameraBufferKind::None;
+    return ClassifyTanTileBuffer(data, p00, p11);
 }
 
 std::vector<CameraScanHit> ScanCameraLike(std::span<const float> data, float p00, float p11)
@@ -1020,6 +1146,7 @@ void ApplyClipJitter(std::span<float> data, CameraBufferKind kind, ClipOffset of
         }
         JitterScreenScaled(data, offset);
     }
+    ApplyTanTileJitter(data, kind, offset);
 }
 
 ClipOffset PixelToClipOffset(PixelOffset offset, unsigned width, unsigned height)

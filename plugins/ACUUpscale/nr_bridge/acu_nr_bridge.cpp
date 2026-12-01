@@ -104,6 +104,7 @@ struct AcuNr {
     uint32_t width = 0;
     uint32_t height = 0;
     int32_t reuseEvery = 0;
+    int network = 0;
     uint32_t netW = 0;
     uint32_t netH = 0;
     nrvk::Context::Image out[2]{};
@@ -1379,6 +1380,7 @@ void worker_main(AcuNr* nr) {
         config.colour_format = kNetColourFormat;
         config.motion_point = true;
         config.reuse = false;
+        config.network = nr->network;
         nr::TemporalConfig temporal;
         temporal.enable = true;
         temporal.shaders = root + "/dlssnr-amd/shaders/temporal";
@@ -1387,7 +1389,8 @@ void worker_main(AcuNr* nr) {
         warm_up(nr);
         build_ring(nr);
         nr->warmupSecs = secs_since(nr->start);
-        append_log(nr->logPath, "lista (warm-up " + std::to_string(nr->warmupSecs) + " s)");
+        append_log(nr->logPath, "lista (warm-up " + std::to_string(nr->warmupSecs) + " s), red " +
+            std::string(nr->network == 1 ? "small" : "original"));
         nr->state.store(ACU_NR_READY);
     } catch (const std::exception& e) {
         fail_nr(nr, e.what());
@@ -1419,6 +1422,7 @@ AcuNr* acu_nr_create(ID3D12CommandQueue* queue, const AcuNrConfig* config) {
     nr->width = config->width;
     nr->height = config->height;
     nr->reuseEvery = config->reuseEvery;
+    nr->network = config->network;
     NetSize picked = pick_network_size(config->width, config->height, config->networkWidth, config->networkHeight);
     nr->netW = picked.w;
     nr->netH = picked.h;

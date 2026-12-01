@@ -101,7 +101,7 @@ La red corre siempre a 960x540 (en este driver el runtime da basura a 1280x720 y
 
 Asíncrona: la red corre como job en una cola de cómputo aparte; cada cuadro solo acumula movimiento, toma una foto cuando lanza un job y aplica el último resultado listo reproyectado. El resultado tiene ~2 cuadros de latencia. `nr_reuse=N` (N ≥ 2) lanza como mucho un job cada N cuadros; 0/1 lanza apenas termina el anterior (en la práctica cada 2). `nr_int=<0..2>` escala la fuerza (1 por defecto). `nr_jit=<x>` compensa el jitter al reutilizar el editado de la red (1 por defecto; 0 apagado, -1 invertido; knob de medición).
 
-Opciones en `ACUUpscale-fsr.txt`: `nr`, `nr_reuse=N`, `nr_int=X`, `nr_jit=X`; el menú (Insert) tiene la casilla y los sliders. Lo instalado por defecto: interna 1760x990 (`WindowMode=1`, `Stretching=1`) y `on jitter framegen hudless nr nr_reuse=3`.
+Opciones en `ACUUpscale-fsr.txt`: `nr`, `nr_reuse=N`, `nr_int=X`, `nr_jit=X`, `nr_small` (la red pequeña con nuestros pesos destilados en `%LOCALAPPDATA%\acu-modding\nr\inst\dlssnr-amd\dlssnr-small.bin`; sin el archivo el runtime usa la red original y lo dice en el log); el menú (Insert) tiene la casilla y los sliders. Lo instalado por defecto: interna 1760x990 (`WindowMode=1`, `Stretching=1`) y `on jitter framegen hudless nr nr_reuse=3`.
 
 Medido 2026-11-30 (RX 7800 XT, salida 2560x1440, fps de juego; con frame generation se presenta el doble):
 

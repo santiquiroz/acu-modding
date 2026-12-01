@@ -41,6 +41,7 @@ typedef struct AcuNrConfig
     int32_t reuseEvery; /* 0 or 1: a network job starts as soon as the previous one finishes; N >= 2: at most
        every Nth frame. Frames between apply the newest finished edit, moved by motion. */
     uint32_t networkWidth, networkHeight; /* 0, 0: the bridge picks (see pick_network_size) */
+    int32_t network; /* 0 the original (ht) network, 1 the small one (dlssnr-amd/dlssnr-small.bin; missing: original) */
 } AcuNrConfig;
 
 typedef struct AcuNrFrame

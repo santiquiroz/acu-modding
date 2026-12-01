@@ -101,6 +101,7 @@ struct Options
     bool neural = false;
     int neuralReuse = 0;
     float neuralIntensity = 1.0f;
+    bool neuralSmall = false;
     float neuralJitter = 1.0f;
     float uiGain = 64.0f;
     bool uiMask = false;
@@ -614,6 +615,7 @@ FsrBridge::Frame BuildFrame(PixelOffset jitter, const Options& options)
     frame.neural = options.neural;
     frame.neuralReuse = options.neuralReuse;
     frame.neuralIntensity = options.neuralIntensity;
+    frame.neuralSmall = options.neuralSmall;
     frame.nrJitterX = jitter.x * options.neuralJitter;
     frame.nrJitterY = jitter.y * options.neuralJitter;
     return frame;
@@ -800,6 +802,7 @@ std::optional<Options> ReadControlFile()
     options.neural = words.count("nr") > 0;
     options.neuralReuse = NeuralReuseOption(words);
     options.neuralIntensity = FloatOption(words, "nr_int=", 0.0f, 2.0f, 1.0f);
+    options.neuralSmall = words.count("nr_small") > 0;
     options.neuralJitter = FloatOption(words, "nr_jit=", -2.0f, 2.0f, 1.0f);
     options.uiGain = FloatOption(words, "ui_gain=", 0.0f, 1024.0f, 64.0f);
     options.uiMask = words.count("uimask") > 0;
@@ -818,7 +821,8 @@ std::string Describe(const Options& options)
         + (options.jitter ? " viewport-jitter" : "") + (options.present12 ? " present12" : "") + (options.framegen ? " framegen" : "")
         + (options.hudless ? " hudless" : "") + (options.apply ? "" : " not-applied")
         + (options.sharpness > 0.0f ? " sharpness " + std::to_string(options.sharpness) : "")
-        + (options.neural ? " nr" : "") + (options.neuralReuse >= 2 ? " nr-reuse " + std::to_string(options.neuralReuse) : "")
+        + (options.neural ? " nr" : "") + (options.neural && options.neuralSmall ? " nr-small" : "")
+        + (options.neuralReuse >= 2 ? " nr-reuse " + std::to_string(options.neuralReuse) : "")
         + (options.neural ? " nr-intensity " + std::to_string(options.neuralIntensity) : "")
         + (options.neural ? " nr-jitter " + std::to_string(options.neuralJitter) : "")
         + (options.uiGain != 64.0f ? " ui-gain " + std::to_string(options.uiGain) : "") + (options.uiMask ? " ui-mask" : "");
@@ -846,7 +850,8 @@ void PollControlFile()
         || options.apply != g_options.apply || options.present12 != g_options.present12 || options.framegen != g_options.framegen
         || options.hudless != g_options.hudless || options.sharpness != g_options.sharpness
         || options.neural != g_options.neural || options.neuralReuse != g_options.neuralReuse
-        || options.neuralIntensity != g_options.neuralIntensity || options.neuralJitter != g_options.neuralJitter
+        || options.neuralIntensity != g_options.neuralIntensity || options.neuralSmall != g_options.neuralSmall
+        || options.neuralJitter != g_options.neuralJitter
         || options.uiGain != g_options.uiGain || options.uiMask != g_options.uiMask;
     if (changed)
     {
@@ -858,16 +863,26 @@ void PollControlFile()
 
 bool IsMenuWord(const std::string& word)
 {
-    return word == "on" || word == "nr" || word.rfind("sharp=", 0) == 0 || word.rfind("nr_reuse=", 0) == 0
-        || word.rfind("nr_int=", 0) == 0;
+    return word == "on" || word == "nr" || word == "nr_small" || word.rfind("sharp=", 0) == 0
+        || word.rfind("nr_reuse=", 0) == 0 || word.rfind("nr_int=", 0) == 0;
 }
 
+struct MenuChoice
+{
+    bool enabled;
+    float sharpness;
+    bool neural;
+    int neuralReuse;
+    float neuralIntensity;
+    bool neuralSmall;
+};
+
 // The menu writes the same control file the test tools use; only its own words are replaced, the rest are kept.
-void WriteControlFile(bool enabled, float sharpness, bool neural, int neuralReuse, float neuralIntensity)
+void WriteControlFile(const MenuChoice& choice)
 {
     const std::filesystem::path path = AbsolutePathInThisDLLDirectory(kControlFile);
     std::error_code error;
-    if (!enabled)
+    if (!choice.enabled)
     {
         std::filesystem::remove(path, error);
         g_framesUntilPoll = 0;
@@ -884,8 +899,9 @@ void WriteControlFile(bool enabled, float sharpness, bool neural, int neuralReus
             }
         }
     }
-    std::ofstream(path) << "on" << kept.str() << " sharp=" << sharpness << (neural ? " nr" : "") << " nr_reuse=" << neuralReuse
-                        << " nr_int=" << neuralIntensity;
+    std::ofstream(path) << "on" << kept.str() << " sharp=" << choice.sharpness << (choice.neural ? " nr" : "")
+                        << (choice.neural && choice.neuralSmall ? " nr_small" : "") << " nr_reuse=" << choice.neuralReuse
+                        << " nr_int=" << choice.neuralIntensity;
     g_framesUntilPoll = 0;
 }
 
@@ -962,8 +978,10 @@ void DrawMenu()
     dragging = ImGui::IsItemActive();
     const bool sharpReleased = enabled && ImGui::IsItemDeactivatedAfterEdit();
     bool neural = options.neural;
+    bool smallNet = options.neuralSmall;
     ImGui::BeginDisabled(!enabled);
     const bool neuralToggled = ImGui::Checkbox("Neural Rendering (DLSS-NR, antes de FSR)", &neural);
+    const bool smallToggled = ImGui::Checkbox("Red pequeña (más fps, efecto más suave)", &smallNet);
     ImGui::EndDisabled();
     static int reuse = 1;
     static bool reuseDragging = false;
@@ -983,9 +1001,9 @@ void DrawMenu()
     ImGui::SliderFloat("Intensidad NR", &intensity, 0.0f, 2.0f, "%.2f");
     intensityDragging = ImGui::IsItemActive();
     const bool intensityReleased = enabled && ImGui::IsItemDeactivatedAfterEdit();
-    if (toggled || sharpReleased || neuralToggled || reuseReleased || intensityReleased)
+    if (toggled || sharpReleased || neuralToggled || smallToggled || reuseReleased || intensityReleased)
     {
-        WriteControlFile(enabled, sharpness, neural, reuse <= 1 ? 0 : reuse, intensity);
+        WriteControlFile({enabled, sharpness, neural, reuse <= 1 ? 0 : reuse, intensity, smallNet});
     }
     ImGui::TextWrapped("%s", "Requiere Anti-Aliasing apagado en las opciones gráficas del juego.");
     ImGui::TextUnformatted(FsrBridge::Status().c_str());

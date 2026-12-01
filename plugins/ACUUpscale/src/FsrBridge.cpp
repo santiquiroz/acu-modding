@@ -85,6 +85,7 @@ struct Bridge
     AcuNr* nr = nullptr;
     unsigned nrWidth = 0, nrHeight = 0;
     int nrReuse = 0;
+    bool nrSmall = false;
     std::wstring nrRoot;
     std::wstring nrLogPath;
     std::string nrProblem;
@@ -359,7 +360,8 @@ void EnsureNeural(const FsrBridge::Frame& frame)
     {
         return;
     }
-    if (g.nr && g.nrWidth == frame.renderWidth && g.nrHeight == frame.renderHeight && g.nrReuse == frame.neuralReuse)
+    if (g.nr && g.nrWidth == frame.renderWidth && g.nrHeight == frame.renderHeight && g.nrReuse == frame.neuralReuse
+        && g.nrSmall == frame.neuralSmall)
     {
         return;
     }
@@ -379,10 +381,12 @@ void EnsureNeural(const FsrBridge::Frame& frame)
     config.depth = g.depth.d3d12.Get();
     config.motion = g.motion.d3d12.Get();
     config.reuseEvery = frame.neuralReuse;
+    config.network = frame.neuralSmall ? 1 : 0;
     g.nr = g.nrCreate(g.queue.Get(), &config);
     g.nrWidth = frame.renderWidth;
     g.nrHeight = frame.renderHeight;
     g.nrReuse = frame.neuralReuse;
+    g.nrSmall = frame.neuralSmall;
     if (!g.nr)
     {
         g.nrProblem = "no se pudo crear la red neuronal";

@@ -39,6 +39,8 @@ struct Frame
     bool neuralSmall = false;
     float nrJitterX = 0.0f;
     float nrJitterY = 0.0f;  // render pixels the scene was jittered by, times the nr_jit knob
+    int providerMajor = 4;
+    bool debug = false;
 };
 
 struct Shared

@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace
 {
@@ -271,6 +272,46 @@ int TestCurrentToPreviousStatic()
     return 0;
 }
 
+int TestProvider()
+{
+    if (ProviderMajorVersion("4.1.1") != 4)
+    {
+        return Fail("provider major 4");
+    }
+    if (ProviderMajorVersion("3.1.5") != 3)
+    {
+        return Fail("provider major 3");
+    }
+    if (ProviderMajorVersion("FSR 2.3.4") != 2)
+    {
+        return Fail("provider major embedded");
+    }
+    if (ProviderMajorVersion("none") != -1)
+    {
+        return Fail("provider major none");
+    }
+    const std::vector<std::string> names{"4.1.1", "3.1.5", "2.3.4"};
+    const auto third = FindProviderIndex(names, 3);
+    if (!third || *third != 1)
+    {
+        return Fail("find provider 3");
+    }
+    const auto fourth = FindProviderIndex(names, 4);
+    if (!fourth || *fourth != 0)
+    {
+        return Fail("find provider 4");
+    }
+    if (FindProviderIndex(names, 1))
+    {
+        return Fail("find provider missing");
+    }
+    if (FindProviderIndex({}, 4))
+    {
+        return Fail("find provider empty");
+    }
+    return 0;
+}
+
 int TestCurrentToPreviousMove()
 {
     // Holder projection, row-major.
@@ -365,7 +406,7 @@ int TestCurrentToPreviousMove()
 
 int main()
 {
-    if (TestParse() || TestKindMask() || TestHalton() || TestNeedsComposite() || TestRenderScaleTarget() || TestMatrices() || TestCurrentToPreviousStatic() || TestCurrentToPreviousMove())
+    if (TestParse() || TestKindMask() || TestHalton() || TestNeedsComposite() || TestRenderScaleTarget() || TestMatrices() || TestCurrentToPreviousStatic() || TestCurrentToPreviousMove() || TestProvider())
     {
         return 1;
     }

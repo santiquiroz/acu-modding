@@ -105,6 +105,8 @@ struct Options
     float neuralJitter = 1.0f;
     float uiGain = 64.0f;
     bool uiMask = false;
+    int providerMajor = 4;
+    bool fsrDebug = false;
 };
 
 struct MotionParams
@@ -609,6 +611,8 @@ FsrBridge::Frame BuildFrame(PixelOffset jitter, const Options& options)
     frame.frameMs = FrameMilliseconds();
     frame.fovY = ReadCameraFov().value_or(1.0f);
     frame.depthInverted = options.reversedDepth;
+    frame.providerMajor = options.providerMajor;
+    frame.debug = options.fsrDebug;
     frame.srgbColor = options.srgb;
     frame.sharpness = options.sharpness;
     frame.reset = g_pass.reset;
@@ -806,6 +810,8 @@ std::optional<Options> ReadControlFile()
     options.neuralJitter = FloatOption(words, "nr_jit=", -2.0f, 2.0f, 1.0f);
     options.uiGain = FloatOption(words, "ui_gain=", 0.0f, 1024.0f, 64.0f);
     options.uiMask = words.count("uimask") > 0;
+    options.providerMajor = words.count("fsr3") ? 3 : 4;
+    options.fsrDebug = words.count("fsrdebug") > 0;
     return options;
 }
 
@@ -825,7 +831,8 @@ std::string Describe(const Options& options)
         + (options.neuralReuse >= 2 ? " nr-reuse " + std::to_string(options.neuralReuse) : "")
         + (options.neural ? " nr-intensity " + std::to_string(options.neuralIntensity) : "")
         + (options.neural ? " nr-jitter " + std::to_string(options.neuralJitter) : "")
-        + (options.uiGain != 64.0f ? " ui-gain " + std::to_string(options.uiGain) : "") + (options.uiMask ? " ui-mask" : "");
+        + (options.uiGain != 64.0f ? " ui-gain " + std::to_string(options.uiGain) : "") + (options.uiMask ? " ui-mask" : "")
+        + (options.providerMajor == 3 ? " fsr3" : "") + (options.fsrDebug ? " fsr-debug" : "");
 }
 
 void PollFrameDumpTrigger()
@@ -852,7 +859,8 @@ void PollControlFile()
         || options.neural != g_options.neural || options.neuralReuse != g_options.neuralReuse
         || options.neuralIntensity != g_options.neuralIntensity || options.neuralSmall != g_options.neuralSmall
         || options.neuralJitter != g_options.neuralJitter
-        || options.uiGain != g_options.uiGain || options.uiMask != g_options.uiMask;
+        || options.uiGain != g_options.uiGain || options.uiMask != g_options.uiMask
+        || options.providerMajor != g_options.providerMajor || options.fsrDebug != g_options.fsrDebug;
     if (changed)
     {
         Log("upscale: " + Describe(options));

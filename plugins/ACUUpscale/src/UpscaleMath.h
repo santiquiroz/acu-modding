@@ -1,9 +1,11 @@
 #pragma once
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "ProbeFormat.h"
 
@@ -24,3 +26,5 @@ std::optional<Matrix16> Invert(const Matrix16& matrix);
 // Previous-frame clip position of a current-frame clip position: previous * inverse(current).
 Matrix16 CurrentToPrevious(const Matrix16& previous, const Matrix16& current);
 std::array<float, 4> TransformPoint(const Matrix16& matrix, float x, float y, float z);
+int ProviderMajorVersion(const std::string& name);
+std::optional<size_t> FindProviderIndex(const std::vector<std::string>& names, int major);

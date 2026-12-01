@@ -2,6 +2,7 @@
 
 #include <charconv>
 #include <cmath>
+#include <cstdlib>
 #include <system_error>
 
 namespace
@@ -282,4 +283,28 @@ std::array<float, 4> TransformPoint(const Matrix16& matrix, float x, float y, fl
         result[row] = At(matrix, row, 0) * x + At(matrix, row, 1) * y + At(matrix, row, 2) * z + At(matrix, row, 3);
     }
     return result;
+}
+
+int ProviderMajorVersion(const std::string& name)
+{
+    for (size_t i = 0; i < name.size(); ++i)
+    {
+        if (name[i] >= '0' && name[i] <= '9')
+        {
+            return std::atoi(name.c_str() + i);
+        }
+    }
+    return -1;
+}
+
+std::optional<size_t> FindProviderIndex(const std::vector<std::string>& names, int major)
+{
+    for (size_t i = 0; i < names.size(); ++i)
+    {
+        if (ProviderMajorVersion(names[i]) == major)
+        {
+            return i;
+        }
+    }
+    return std::nullopt;
 }

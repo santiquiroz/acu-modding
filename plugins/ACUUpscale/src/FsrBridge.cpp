@@ -2,6 +2,7 @@
 
 #include "FsrBridge.h"
 #include "PluginRuntime.h"
+#include "UpscaleMath.h"
 #include "Common_Plugins/Common_PluginSide.h"
 #include "../nr_bridge/acu_nr_bridge.h"
 
@@ -67,6 +68,8 @@ struct Bridge
     ffxFunctions fn{};
     ffxContext context = nullptr;
     bool contextDepthInverted = false;
+    bool contextDebug = false;
+    int contextProviderMajor = 0;
     std::vector<Provider> providers;
     std::string provider;
     FsrBridge::Frame lastFrame;
@@ -99,18 +102,6 @@ bool Fail(const std::string& why)
     g.status = "failed: " + why;
     Log("FSR bridge " + g.status);
     return false;
-}
-
-int MajorVersion(const std::string& name)
-{
-    for (size_t i = 0; i < name.size(); ++i)
-    {
-        if (name[i] >= '0' && name[i] <= '9')
-        {
-            return std::atoi(name.c_str() + i);
-        }
-    }
-    return -1;
 }
 
 void FfxMessage(uint32_t type, const wchar_t* message)
@@ -398,23 +389,61 @@ void EnsureNeural(const FsrBridge::Frame& frame)
     }
 }
 
-uint64_t ChooseProvider()
+uint64_t ChooseProvider(int major)
 {
+    std::vector<std::string> names;
     for (const Provider& provider : g.providers)
     {
-        if (MajorVersion(provider.name) == 4)
-        {
-            g.provider = provider.name;
-            return provider.id;
-        }
+        names.push_back(provider.name);
+    }
+    std::optional<size_t> index = FindProviderIndex(names, major);
+    if (!index)
+    {
+        index = FindProviderIndex(names, 4);
+    }
+    if (index)
+    {
+        g.provider = g.providers[*index].name;
+        return g.providers[*index].id;
     }
     g.provider = g.providers.front().name;
     return 0;
 }
 
+// FSR 4.x fails every dispatch (error 6) of a context created with the debug flags, and the bridge stays failed.
+bool UsesDebug(const FsrBridge::Frame& frame)
+{
+    return frame.debug && frame.providerMajor < 4;
+}
+
+uint32_t CreateFlags(const FsrBridge::Frame& frame)
+{
+    uint32_t flags = FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE;
+    if (frame.depthInverted)
+    {
+        flags |= FFX_UPSCALE_ENABLE_DEPTH_INVERTED;
+    }
+    if (UsesDebug(frame))
+    {
+        flags |= FFX_UPSCALE_ENABLE_DEBUG_CHECKING | FFX_UPSCALE_ENABLE_DEBUG_VISUALIZATION;
+    }
+    return flags;
+}
+
+uint32_t DispatchFlags(const FsrBridge::Frame& frame)
+{
+    uint32_t flags = frame.srgbColor ? FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB : 0;
+    if (UsesDebug(frame))
+    {
+        flags |= FFX_UPSCALE_FLAG_DRAW_DEBUG_VIEW;
+    }
+    return flags;
+}
+
 bool EnsureContext(const FsrBridge::Frame& frame, bool sizeChanged)
 {
-    if (g.context && !sizeChanged && g.contextDepthInverted == frame.depthInverted)
+    if (g.context && !sizeChanged && g.contextDepthInverted == frame.depthInverted
+        && g.contextDebug == frame.debug && g.contextProviderMajor == frame.providerMajor)
     {
         return true;
     }
@@ -427,8 +456,7 @@ bool EnsureContext(const FsrBridge::Frame& frame, bool sizeChanged)
     ffxCreateContextDescUpscale upscale{};
     upscale.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE;
     // The game hands over tonemapped LDR color: no auto exposure (FSR then uses exposure 1).
-    upscale.flags = FFX_UPSCALE_ENABLE_NON_LINEAR_COLORSPACE
-        | (frame.depthInverted ? FFX_UPSCALE_ENABLE_DEPTH_INVERTED : 0);
+    upscale.flags = CreateFlags(frame);
     upscale.maxRenderSize = {frame.renderWidth, frame.renderHeight};
     upscale.maxUpscaleSize = {frame.outputWidth, frame.outputHeight};
     upscale.fpMessage = &FfxMessage;
@@ -437,7 +465,7 @@ bool EnsureContext(const FsrBridge::Frame& frame, bool sizeChanged)
     backend.device = g.device12.Get();
     upscale.header.pNext = &backend.header;
     ffxOverrideVersion version{};
-    if (const uint64_t id = ChooseProvider())
+    if (const uint64_t id = ChooseProvider(frame.providerMajor))
     {
         version.header.type = FFX_API_DESC_TYPE_OVERRIDE_VERSION;
         version.versionId = id;
@@ -449,6 +477,8 @@ bool EnsureContext(const FsrBridge::Frame& frame, bool sizeChanged)
         return Fail("CreateContext with provider " + g.provider);
     }
     g.contextDepthInverted = frame.depthInverted;
+    g.contextDebug = frame.debug;
+    g.contextProviderMajor = frame.providerMajor;
     g.status = "FSR " + g.provider + " " + std::to_string(frame.renderWidth) + "x" + std::to_string(frame.renderHeight)
         + " -> " + std::to_string(frame.outputWidth) + "x" + std::to_string(frame.outputHeight);
     Log("FSR context created: " + g.status);
@@ -492,7 +522,7 @@ ffxDispatchDescUpscale DispatchDesc(const FsrBridge::Frame& frame)
     dispatch.viewSpaceToMetersFactor = kMetersPerUnit;
     dispatch.enableSharpening = frame.sharpness > 0.0f;
     dispatch.sharpness = frame.sharpness;
-    dispatch.flags = frame.srgbColor ? FFX_UPSCALE_FLAG_NON_LINEAR_COLOR_SRGB : 0;
+    dispatch.flags = DispatchFlags(frame);
     return dispatch;
 }
 

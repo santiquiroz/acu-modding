@@ -7,7 +7,8 @@
 
 #include "UpscaleMath.h"
 
-enum class CameraBufferKind { None, Camera608, ViewProjection208, ViewProjection272 };
+enum class CameraBufferKind { None, Camera608, ViewProjection208, ViewProjection272, InverseViewProjection496,
+    ViewProjection4912 };
 
 struct ClipOffset
 {

@@ -9,7 +9,11 @@ namespace
 constexpr size_t kFloats608 = 152;
 constexpr size_t kFloats208 = 52;
 constexpr size_t kFloats272 = 68;
+constexpr size_t kFloats496 = 124;
+constexpr size_t kFloats4912 = 1228;
 constexpr size_t kViewProjection272 = 4;
+constexpr size_t kInverseViewProjection496 = 44;
+constexpr size_t kViewProjection4912 = 1192;
 constexpr size_t kProjection = 40;
 constexpr size_t kViewProjection = 56;
 constexpr size_t kRelativeViewProjection = 72;
@@ -133,6 +137,144 @@ bool IsForwardDepthCameraProjection(std::span<const float> data, size_t offset, 
     return MatchesScale(XyzNorm(rows) / row3, p00) && MatchesScale(XyzNorm(rows + 4) / row3, p11);
 }
 
+using Augmented44 = std::array<std::array<double, 8>, 4>;
+
+double MaxAbsEntry(const float* rows)
+{
+    double largest = 0.0;
+    for (size_t i = 0; i < kMatrixFloats; ++i)
+    {
+        const double magnitude = std::fabs(static_cast<double>(rows[i]));
+        if (magnitude > largest)
+        {
+            largest = magnitude;
+        }
+    }
+    return largest;
+}
+
+void AugmentWindow(Augmented44& augmented, const float* rows)
+{
+    for (size_t row = 0; row < 4; ++row)
+    {
+        for (size_t column = 0; column < 4; ++column)
+        {
+            augmented[row][column] = static_cast<double>(rows[row * 4 + column]);
+            augmented[row][4 + column] = (row == column) ? 1.0 : 0.0;
+        }
+    }
+}
+
+size_t PivotRowFor(const Augmented44& augmented, size_t column)
+{
+    size_t pivot = column;
+    for (size_t row = column + 1; row < 4; ++row)
+    {
+        if (std::fabs(augmented[row][column]) > std::fabs(augmented[pivot][column]))
+        {
+            pivot = row;
+        }
+    }
+    return pivot;
+}
+
+void SwapAugmentedRows(Augmented44& augmented, size_t a, size_t b)
+{
+    if (a != b)
+    {
+        augmented[a].swap(augmented[b]);
+    }
+}
+
+void NormalizePivotRow(Augmented44& augmented, size_t column)
+{
+    const double divisor = augmented[column][column];
+    for (size_t k = 0; k < 8; ++k)
+    {
+        augmented[column][k] /= divisor;
+    }
+}
+
+void EliminatePivotColumn(Augmented44& augmented, size_t column)
+{
+    for (size_t row = 0; row < 4; ++row)
+    {
+        if (row == column)
+        {
+            continue;
+        }
+        const double factor = augmented[row][column];
+        for (size_t k = 0; k < 8; ++k)
+        {
+            augmented[row][k] -= factor * augmented[column][k];
+        }
+    }
+}
+
+bool StepPivotColumn(Augmented44& augmented, size_t column, double threshold)
+{
+    const size_t pivot = PivotRowFor(augmented, column);
+    if (std::fabs(augmented[pivot][column]) < threshold)
+    {
+        return false;
+    }
+    SwapAugmentedRows(augmented, column, pivot);
+    NormalizePivotRow(augmented, column);
+    EliminatePivotColumn(augmented, column);
+    return true;
+}
+
+bool CopyInverseResult(const Augmented44& augmented, std::array<float, 16>& inverse)
+{
+    for (size_t row = 0; row < 4; ++row)
+    {
+        for (size_t column = 0; column < 4; ++column)
+        {
+            const double value = augmented[row][4 + column];
+            if (!std::isfinite(value))
+            {
+                return false;
+            }
+            inverse[row * 4 + column] = static_cast<float>(value);
+        }
+    }
+    return IsFiniteWindow(inverse.data());
+}
+
+bool InvertWindow(const float* rows, std::array<float, 16>& inverse)
+{
+    Augmented44 augmented{};
+    AugmentWindow(augmented, rows);
+    const double threshold = 1e-12 * MaxAbsEntry(rows);
+    for (size_t column = 0; column < 4; ++column)
+    {
+        if (!StepPivotColumn(augmented, column, threshold))
+        {
+            return false;
+        }
+    }
+    return CopyInverseResult(augmented, inverse);
+}
+
+bool IsInverseForwardDepthCameraProjection(std::span<const float> data, size_t offset, float p00, float p11)
+{
+    if (offset + kMatrixFloats > data.size())
+    {
+        return false;
+    }
+    const float* rows = data.data() + offset;
+    if (!IsFiniteWindow(rows))
+    {
+        return false;
+    }
+    std::array<float, 16> inverse{};
+    if (!InvertWindow(rows, inverse))
+    {
+        return false;
+    }
+    return IsForwardDepthCameraProjection(inverse, 0, p00, p11);
+}
+
 bool IsLooseCameraLike(const float* rows, float p00, float p11)
 {
     const float row3 = XyzNorm(rows + 12);
@@ -193,8 +335,12 @@ bool IsInverseOfReference(const float* window, const float* reference, float& sc
 {
     std::array<float, kMatrixFloats> product{};
     MultiplyWindow(window, reference, product.data());
+    if (!IsFiniteWindow(product.data()))
+    {
+        return false;
+    }
     const float s = TraceScale(product.data());
-    if (std::fabs(s) <= 1e-6f || !IsScaledIdentity(product.data(), s))
+    if (!std::isfinite(s) || std::fabs(s) <= 1e-6f || !IsScaledIdentity(product.data(), s))
     {
         return false;
     }
@@ -272,6 +418,18 @@ CameraBufferKind ClassifyCameraBuffer(std::span<const float> data, float p00, fl
             ? CameraBufferKind::ViewProjection272
             : CameraBufferKind::None;
     }
+    if (data.size() == kFloats496)
+    {
+        return IsInverseForwardDepthCameraProjection(data, kInverseViewProjection496, p00, p11)
+            ? CameraBufferKind::InverseViewProjection496
+            : CameraBufferKind::None;
+    }
+    if (data.size() == kFloats4912)
+    {
+        return IsForwardDepthCameraProjection(data, kViewProjection4912, p00, p11)
+            ? CameraBufferKind::ViewProjection4912
+            : CameraBufferKind::None;
+    }
     return CameraBufferKind::None;
 }
 
@@ -326,6 +484,22 @@ void ApplyClipJitter(std::span<float> data, CameraBufferKind kind, ClipOffset of
             return;
         }
         JitterDirect(data, kViewProjection272, offset);
+    }
+    if (kind == CameraBufferKind::ViewProjection4912)
+    {
+        if (data.size() < kViewProjection4912 + kMatrixFloats)
+        {
+            return;
+        }
+        JitterDirect(data, kViewProjection4912, offset);
+    }
+    if (kind == CameraBufferKind::InverseViewProjection496)
+    {
+        if (data.size() < kInverseViewProjection496 + kMatrixFloats)
+        {
+            return;
+        }
+        JitterInverse(data, kInverseViewProjection496, offset);
     }
 }
 

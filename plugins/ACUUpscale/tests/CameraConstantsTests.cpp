@@ -757,6 +757,215 @@ int TestInverseEmptyReferences(const TestScene& scene)
     }
     return 0;
 }
+
+std::optional<Matrix16> InverseForwardDepth()
+{
+    return InvertTestMatrix(ForwardDepthMatrix());
+}
+
+std::vector<float> Buffer496With(const Matrix16& matrix, size_t offset)
+{
+    std::vector<float> data = SentinelBuffer(124);
+    StoreRows(data, offset, matrix);
+    return data;
+}
+
+int TestClassify496()
+{
+    const std::optional<Matrix16> inverse = InverseForwardDepth();
+    if (!inverse)
+    {
+        return Fail("496 helper inverts forward depth");
+    }
+    if (ClassifyCameraBuffer(Buffer496With(*inverse, 44), kP00, kP11)
+        != CameraBufferKind::InverseViewProjection496)
+    {
+        return Fail("classify 496 buffer");
+    }
+    if (ClassifyCameraBuffer(Buffer496With(*inverse, 40), kP00, kP11) != CameraBufferKind::None)
+    {
+        return Fail("496 only at float 44");
+    }
+    const std::optional<Matrix16> reversed = InvertTestMatrix(MultiplyRows(TestProjection(), TestView()));
+    if (!reversed)
+    {
+        return Fail("496 helper inverts reversed depth");
+    }
+    if (ClassifyCameraBuffer(Buffer496With(*reversed, 44), kP00, kP11) != CameraBufferKind::None)
+    {
+        return Fail("496 rejects reversed depth");
+    }
+    return 0;
+}
+
+int TestReject496()
+{
+    const std::optional<Matrix16> inverse = InverseForwardDepth();
+    if (!inverse)
+    {
+        return Fail("496 helper inverts forward depth");
+    }
+    std::vector<float> broken = Buffer496With(*inverse, 44);
+    broken[50] = std::numeric_limits<float>::quiet_NaN();
+    if (ClassifyCameraBuffer(broken, kP00, kP11) != CameraBufferKind::None)
+    {
+        return Fail("496 rejects NaN window");
+    }
+    if (ClassifyCameraBuffer(std::vector<float>(124, 0.0f), kP00, kP11) != CameraBufferKind::None)
+    {
+        return Fail("496 rejects singular window");
+    }
+    return 0;
+}
+
+Matrix16 ExpectedJitteredForwardDepth()
+{
+    Matrix16 expected = ForwardDepthMatrix();
+    for (size_t i = 0; i < 4; ++i)
+    {
+        expected.m[i] += 0.25f * expected.m[12 + i];
+        expected.m[4 + i] -= 0.5f * expected.m[12 + i];
+    }
+    return expected;
+}
+
+bool EntryNear496(float actual, float expected)
+{
+    const float difference = std::fabs(actual - expected);
+    return difference <= 1e-3f * std::fabs(expected) || difference <= 1e-4f;
+}
+
+Matrix16 WindowAt496(const std::vector<float>& data)
+{
+    Matrix16 window{};
+    for (size_t i = 0; i < 16; ++i)
+    {
+        window.m[i] = data[44 + i];
+    }
+    return window;
+}
+
+int CheckJitteredInverse496(const std::vector<float>& data)
+{
+    const std::optional<Matrix16> back = InvertTestMatrix(WindowAt496(data));
+    if (!back)
+    {
+        return Fail("496 jittered window invertible");
+    }
+    const Matrix16 expected = ExpectedJitteredForwardDepth();
+    for (size_t i = 0; i < 16; ++i)
+    {
+        if (!EntryNear496(back->m[i], expected.m[i]))
+        {
+            return Fail("496 jitter matches direct");
+        }
+    }
+    return 0;
+}
+
+int CheckOutside496Unchanged(const std::vector<float>& before, const std::vector<float>& after)
+{
+    for (size_t i = 0; i < after.size(); ++i)
+    {
+        if (i >= 44 && i < 60)
+        {
+            continue;
+        }
+        if (after[i] != before[i])
+        {
+            return Fail("496 keeps other floats");
+        }
+    }
+    return 0;
+}
+
+int TestJitter496()
+{
+    const std::optional<Matrix16> inverse = InverseForwardDepth();
+    if (!inverse)
+    {
+        return Fail("496 helper inverts forward depth");
+    }
+    std::vector<float> data = Buffer496With(*inverse, 44);
+    const std::vector<float> before = data;
+    ApplyClipJitter(data, CameraBufferKind::InverseViewProjection496, {0.25f, -0.5f});
+    if (CheckJitteredInverse496(data))
+    {
+        return 1;
+    }
+    return CheckOutside496Unchanged(before, data);
+}
+
+std::vector<float> Buffer4912With(const Matrix16& matrix, size_t offset)
+{
+    std::vector<float> data = SentinelBuffer(1228);
+    StoreRows(data, offset, matrix);
+    return data;
+}
+
+int TestClassify4912()
+{
+    if (ClassifyCameraBuffer(Buffer4912With(ForwardDepthMatrix(), 1192), kP00, kP11)
+        != CameraBufferKind::ViewProjection4912)
+    {
+        return Fail("classify 4912 buffer");
+    }
+    if (ClassifyCameraBuffer(Buffer4912With(ForwardDepthMatrix(), 1188), kP00, kP11) != CameraBufferKind::None)
+    {
+        return Fail("4912 only at float 1192");
+    }
+    if (ClassifyCameraBuffer(Buffer4912With(MultiplyRows(TestProjection(), TestView()), 1192), kP00, kP11)
+        != CameraBufferKind::None)
+    {
+        return Fail("4912 rejects reversed depth");
+    }
+    return 0;
+}
+
+int TestReject4912()
+{
+    std::vector<float> broken = Buffer4912With(ForwardDepthMatrix(), 1192);
+    broken[1198] = std::numeric_limits<float>::quiet_NaN();
+    if (ClassifyCameraBuffer(broken, kP00, kP11) != CameraBufferKind::None)
+    {
+        return Fail("4912 rejects NaN window");
+    }
+    return 0;
+}
+
+int TestJitter4912()
+{
+    std::vector<float> data = Buffer4912With(ForwardDepthMatrix(), 1192);
+    const std::vector<float> before = data;
+    ApplyClipJitter(data, CameraBufferKind::ViewProjection4912, {0.25f, -0.5f});
+    for (size_t i = 0; i < 4; ++i)
+    {
+        if (!Near(data[1192 + i], before[1192 + i] + 0.25f * before[1204 + i], 1e-5f)
+            || !Near(data[1196 + i], before[1196 + i] - 0.5f * before[1204 + i], 1e-5f))
+        {
+            return Fail("4912 jitters rows 0 and 1");
+        }
+    }
+    for (size_t i = 0; i < data.size(); ++i)
+    {
+        if ((i < 1192 || i >= 1200) && data[i] != before[i])
+        {
+            return Fail("4912 keeps other floats");
+        }
+    }
+    return 0;
+}
+
+int TestInverseOverflow(const TestScene& scene)
+{
+    std::vector<float> data(64, 1e30f);
+    std::array<std::array<float, 16>, 1> references{ToFloatArray(scene.viewProjection)};
+    if (!ScanInverseOf(data, references).empty())
+    {
+        return Fail("inverse rejects overflow");
+    }
+    return 0;
+}
 }
 
 int main()
@@ -770,7 +979,9 @@ int main()
         || TestJitter608(*scene) || TestJitter272() || TestPixel() || TestScanRows(*scene) || TestScanTransposed(*scene)
         || TestScanDepthRow(*scene) || TestScanReject() || TestScanNaN(*scene) || TestInverseHit(*scene)
         || TestInverseHitTransposed(*scene) || TestInverseScaled(*scene) || TestInverseSelfReject(*scene)
-        || TestInverseReferenceSelect(*scene) || TestInverseNaN(*scene) || TestInverseEmptyReferences(*scene))
+        || TestInverseReferenceSelect(*scene) || TestInverseNaN(*scene) || TestInverseEmptyReferences(*scene)
+        || TestClassify496() || TestReject496() || TestJitter496() || TestClassify4912() || TestReject4912()
+        || TestJitter4912() || TestInverseOverflow(*scene))
     {
         return 1;
     }

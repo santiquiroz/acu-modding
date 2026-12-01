@@ -29,9 +29,12 @@ namespace D = D3D11VtableIndices;
 
 constexpr UINT kBytes208 = 208;
 constexpr UINT kBytes272 = 272;
+constexpr UINT kBytes496 = 496;
+constexpr UINT kBytes4912 = 4912;
 constexpr UINT kBytes608 = 608;
 constexpr size_t kFloatsMax = 152;
-constexpr UINT kScanMaxBytes = 1048576;
+constexpr size_t kCopyFloatsMax = 1228;
+constexpr UINT kScanMaxBytes = 65536;  // 1 MiB stalled the game: big dynamic buffers are mapped many times per frame
 constexpr int kScanPollFrames = 30;
 constexpr int kScanWindowFrames = 60;
 constexpr size_t kScanTopSizes = 12;
@@ -39,6 +42,8 @@ constexpr size_t kScanTopHits = 32;
 constexpr size_t kScanUnmatched208 = 4;
 constexpr size_t kFloats208 = 52;
 constexpr size_t kFloats272 = 68;
+constexpr size_t kFloats496 = 124;
+constexpr size_t kFloats4912 = 1228;
 constexpr size_t kScanMatrixFloats = 16;
 constexpr size_t kScanReferenceCount = 4;
 constexpr size_t kScanReferenceVp = 0;
@@ -60,11 +65,15 @@ std::atomic<float> g_p11{0.0f};
 std::atomic<int> g_camera608{0};
 std::atomic<int> g_vp208{0};
 std::atomic<int> g_vp272{0};
+std::atomic<int> g_inv496{0};
+std::atomic<int> g_vp4912{0};
 std::atomic<int> g_viaMap{0};
 std::atomic<int> g_viaUpdate{0};
 std::atomic<int> g_unmatched608{0};
 std::atomic<int> g_unmatched208{0};
 std::atomic<int> g_unmatched272{0};
+std::atomic<int> g_unmatched496{0};
+std::atomic<int> g_unmatched4912{0};
 
 struct MappedBuffer
 {
@@ -151,7 +160,8 @@ UINT ConstantBufferBytes(ID3D11Resource* resource)
     D3D11_BUFFER_DESC desc{};
     static_cast<ID3D11Buffer*>(resource)->GetDesc(&desc);
     if ((desc.BindFlags & D3D11_BIND_CONSTANT_BUFFER) == 0
-        || (desc.ByteWidth != kBytes208 && desc.ByteWidth != kBytes272 && desc.ByteWidth != kBytes608))
+        || (desc.ByteWidth != kBytes208 && desc.ByteWidth != kBytes272 && desc.ByteWidth != kBytes496
+            && desc.ByteWidth != kBytes4912 && desc.ByteWidth != kBytes608))
     {
         return 0;
     }
@@ -206,6 +216,54 @@ void RememberMapped(ID3D11DeviceContext* self, ID3D11Resource* resource, void* d
     }
 }
 
+void TallyUnmatched(size_t floatCount)
+{
+    if (floatCount == kFloatsMax)
+    {
+        g_unmatched608.fetch_add(1);
+    }
+    else if (floatCount == kFloats272)
+    {
+        g_unmatched272.fetch_add(1);
+    }
+    else if (floatCount == kFloats496)
+    {
+        g_unmatched496.fetch_add(1);
+    }
+    else if (floatCount == kFloats4912)
+    {
+        g_unmatched4912.fetch_add(1);
+    }
+    else
+    {
+        g_unmatched208.fetch_add(1);
+    }
+}
+
+void TallyPatched(CameraBufferKind kind)
+{
+    if (kind == CameraBufferKind::Camera608)
+    {
+        g_camera608.fetch_add(1);
+    }
+    else if (kind == CameraBufferKind::ViewProjection208)
+    {
+        g_vp208.fetch_add(1);
+    }
+    else if (kind == CameraBufferKind::ViewProjection272)
+    {
+        g_vp272.fetch_add(1);
+    }
+    else if (kind == CameraBufferKind::InverseViewProjection496)
+    {
+        g_inv496.fetch_add(1);
+    }
+    else
+    {
+        g_vp4912.fetch_add(1);
+    }
+}
+
 void PatchData(ID3D11DeviceContext* self, std::span<float> data, std::atomic<int>& viaCounter)
 {
     const float p00 = g_p00.load();
@@ -222,18 +280,7 @@ void PatchData(ID3D11DeviceContext* self, std::span<float> data, std::atomic<int
     const CameraBufferKind kind = ClassifyCameraBuffer(data, p00, p11);
     if (kind == CameraBufferKind::None)
     {
-        if (data.size() == kFloatsMax)
-        {
-            g_unmatched608.fetch_add(1);
-        }
-        else if (data.size() == kFloats272)
-        {
-            g_unmatched272.fetch_add(1);
-        }
-        else
-        {
-            g_unmatched208.fetch_add(1);
-        }
+        TallyUnmatched(data.size());
         return;
     }
     // Asked only for camera buffers: asking tags the frame with the jitter it was drawn with.
@@ -243,18 +290,7 @@ void PatchData(ID3D11DeviceContext* self, std::span<float> data, std::atomic<int
         return;
     }
     ApplyClipJitter(data, kind, *offset);
-    if (kind == CameraBufferKind::Camera608)
-    {
-        g_camera608.fetch_add(1);
-    }
-    else if (kind == CameraBufferKind::ViewProjection208)
-    {
-        g_vp208.fetch_add(1);
-    }
-    else
-    {
-        g_vp272.fetch_add(1);
-    }
+    TallyPatched(kind);
     viaCounter.fetch_add(1);
 }
 
@@ -722,7 +758,9 @@ void STDMETHODCALLTYPE HookUnmap(ID3D11DeviceContext* self, ID3D11Resource* reso
         const MappedBuffer mapped = *t_mapped;
         t_mapped.reset();
         ScanMappedUpload(mapped);
-        if (mapped.constant && (mapped.bytes == kBytes208 || mapped.bytes == kBytes272 || mapped.bytes == kBytes608))
+        if (mapped.constant
+            && (mapped.bytes == kBytes208 || mapped.bytes == kBytes272 || mapped.bytes == kBytes496
+                || mapped.bytes == kBytes4912 || mapped.bytes == kBytes608))
         {
             PatchData(self, std::span<float>(static_cast<float*>(mapped.data), mapped.bytes / sizeof(float)), g_viaMap);
         }
@@ -745,7 +783,7 @@ void STDMETHODCALLTYPE HookUpdateSubresource(ID3D11DeviceContext* self, ID3D11Re
     }
     ScanUpload(bytes, true, static_cast<const float*>(data), bytes / sizeof(float));
     // The source belongs to the caller and may be reused, so patch a copy.
-    std::array<float, kFloatsMax> copy{};
+    std::array<float, kCopyFloatsMax> copy{};
     std::memcpy(copy.data(), data, bytes);
     PatchData(self, std::span<float>(copy.data(), bytes / sizeof(float)), g_viaUpdate);
     original(self, resource, sub, box, copy.data(), rowPitch, depthPitch);
@@ -812,14 +850,19 @@ std::string TakeStats()
     const int camera608 = g_camera608.exchange(0);
     const int vp208 = g_vp208.exchange(0);
     const int vp272 = g_vp272.exchange(0);
+    const int inv496 = g_inv496.exchange(0);
+    const int vp4912 = g_vp4912.exchange(0);
     const int map = g_viaMap.exchange(0);
     const int update = g_viaUpdate.exchange(0);
     const int unmatched608 = g_unmatched608.exchange(0);
     const int unmatched208 = g_unmatched208.exchange(0);
     const int unmatched272 = g_unmatched272.exchange(0);
+    const int unmatched496 = g_unmatched496.exchange(0);
+    const int unmatched4912 = g_unmatched4912.exchange(0);
     return "camera608 " + std::to_string(camera608) + " vp208 " + std::to_string(vp208) + " vp272 "
-        + std::to_string(vp272) + " via map " + std::to_string(map) + " update " + std::to_string(update)
-        + " unmatched 608/208/272 " + std::to_string(unmatched608) + "/" + std::to_string(unmatched208) + "/"
-        + std::to_string(unmatched272);
+        + std::to_string(vp272) + " inv496 " + std::to_string(inv496) + " vp4912 " + std::to_string(vp4912)
+        + " via map " + std::to_string(map) + " update " + std::to_string(update)
+        + " unmatched 608/208/272/496/4912 " + std::to_string(unmatched608) + "/" + std::to_string(unmatched208) + "/"
+        + std::to_string(unmatched272) + "/" + std::to_string(unmatched496) + "/" + std::to_string(unmatched4912);
 }
 }

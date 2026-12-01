@@ -53,3 +53,15 @@ window grid differs; training absorbs it.
 3. Capture real frames in game; retrain.
 4. Deploy when the student is close enough to the teacher (target: 40 dB or more against the teacher on held-out
    game frames, no visible artefacts) and measure in game.
+
+## Results (2026-11-30)
+
+- run3 (local + e2e on the dev set): 31.40 dB against the teacher on the 40 held-out game frames (step 400 holdout).
+- run6 (init run3, lr 5e-5, rel weight 0.1, 80 % game frames, 400 captured game frames): 3000 steps, 36.95 dB on
+  the dev holdout and 33.47 dB on held-out game frames (edit correlation 0.915). Most of the remaining error is low
+  frequency (8x8 blocks); a global affine correction only buys 0.2 dB, so 40 dB looks out of reach for this shape.
+- In game (RX 7800 XT, 1760x990 -> 2560x1440, `on jitter framegen hudless nr nr_reuse=3`): network GPU time per
+  job 18.6 ms (ht) vs 12.4 ms (small, -33 %). Side by side screenshots at 2x zoom are almost identical; the fine grid
+  visible on dark walls shows with both networks.
+- Deployed below the 40 dB gate as the opt-in `nr_small` (file installed in
+  `%LOCALAPPDATA%\acu-modding\nr\inst\dlssnr-amd\dlssnr-small.bin`); plain `nr` keeps the original network.

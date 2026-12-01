@@ -31,7 +31,7 @@ constexpr UINT kBytes208 = 208;
 constexpr UINT kBytes272 = 272;
 constexpr UINT kBytes608 = 608;
 constexpr size_t kFloatsMax = 152;
-constexpr UINT kScanMaxBytes = 65536;
+constexpr UINT kScanMaxBytes = 1048576;
 constexpr int kScanPollFrames = 30;
 constexpr int kScanWindowFrames = 60;
 constexpr size_t kScanTopSizes = 12;
@@ -40,6 +40,15 @@ constexpr size_t kScanUnmatched208 = 4;
 constexpr size_t kFloats208 = 52;
 constexpr size_t kFloats272 = 68;
 constexpr size_t kScanMatrixFloats = 16;
+constexpr size_t kScanReferenceCount = 4;
+constexpr size_t kScanReferenceVp = 0;
+constexpr size_t kScanReferenceProjection = 1;
+constexpr size_t kScanReferenceRelative = 2;
+constexpr size_t kScanReferenceVp272 = 3;
+constexpr size_t kScanVp208Offset = 0;
+constexpr size_t kScanProjection608Offset = 40;
+constexpr size_t kScanRelative608Offset = 72;
+constexpr size_t kScanVp272Offset = 4;
 
 void* g_originalMap = nullptr;
 void* g_originalUnmap = nullptr;
@@ -63,11 +72,13 @@ struct MappedBuffer
     ID3D11Resource* resource;
     void* data;
     UINT bytes;
+    bool constant;
 };
 
 struct ScanKey
 {
     UINT bytes;
+    bool cb;
     size_t offset;
     bool transposed;
     bool strict;
@@ -83,10 +94,36 @@ struct ScanHitEntry
     float row2w = 0.0f;
 };
 
+struct InverseScanKey
+{
+    UINT bytes;
+    bool cb;
+    size_t offset;
+    bool transposed;
+    size_t reference;
+    bool patched;
+    auto operator<=>(const InverseScanKey&) const = default;
+};
+
+struct InverseScanHitEntry
+{
+    uint64_t count = 0;
+    float scale = 0.0f;
+    std::array<float, kScanMatrixFloats> matrix{};
+};
+
+struct ScanReferences
+{
+    std::array<std::array<float, kScanMatrixFloats>, kScanReferenceCount> matrices{};
+    std::array<bool, kScanReferenceCount> seen{};
+};
+
 struct ScanTallies
 {
     std::map<UINT, uint64_t> uploads;
     std::map<ScanKey, ScanHitEntry> hits;
+    std::map<InverseScanKey, InverseScanHitEntry> inverseHits;
+    std::map<UINT, uint64_t> boxed;
     std::vector<std::array<float, kFloats208>> unmatched208;
 };
 
@@ -97,6 +134,7 @@ int g_scanPollCountdown = 0;
 int g_scanWindowLeft = 0;
 std::mutex g_scanMutex;
 ScanTallies g_scanTallies;
+ScanReferences g_scanReferences;
 
 UINT ConstantBufferBytes(ID3D11Resource* resource)
 {
@@ -120,40 +158,51 @@ UINT ConstantBufferBytes(ID3D11Resource* resource)
     return desc.ByteWidth;
 }
 
-UINT ScanConstantBufferBytes(ID3D11Resource* resource)
+struct ScanBuffer
+{
+    UINT bytes = 0;
+    bool constant = false;
+};
+
+bool IsScannableBindFlags(UINT bindFlags)
+{
+    return (bindFlags & (D3D11_BIND_VERTEX_BUFFER | D3D11_BIND_INDEX_BUFFER)) == 0;
+}
+
+ScanBuffer ScanAnyBuffer(ID3D11Resource* resource)
 {
     if (!resource)
     {
-        return 0;
+        return {};
     }
     D3D11_RESOURCE_DIMENSION dimension{};
     resource->GetType(&dimension);
     if (dimension != D3D11_RESOURCE_DIMENSION_BUFFER)
     {
-        return 0;
+        return {};
     }
     D3D11_BUFFER_DESC desc{};
     static_cast<ID3D11Buffer*>(resource)->GetDesc(&desc);
-    if ((desc.BindFlags & D3D11_BIND_CONSTANT_BUFFER) == 0 || desc.ByteWidth > kScanMaxBytes)
+    if (!IsScannableBindFlags(desc.BindFlags) || desc.ByteWidth == 0 || desc.ByteWidth > kScanMaxBytes)
     {
-        return 0;
+        return {};
     }
-    return desc.ByteWidth;
+    return {desc.ByteWidth, (desc.BindFlags & D3D11_BIND_CONSTANT_BUFFER) != 0};
 }
 
 void RememberMapped(ID3D11DeviceContext* self, ID3D11Resource* resource, void* data)
 {
     if (g_scanning.load())
     {
-        if (const UINT bytes = ScanConstantBufferBytes(resource))
+        if (const ScanBuffer scan = ScanAnyBuffer(resource); scan.bytes != 0)
         {
-            t_mapped = MappedBuffer{self, resource, data, bytes};
+            t_mapped = MappedBuffer{self, resource, data, scan.bytes, scan.constant};
         }
         return;
     }
     if (const UINT bytes = ConstantBufferBytes(resource))
     {
-        t_mapped = MappedBuffer{self, resource, data, bytes};
+        t_mapped = MappedBuffer{self, resource, data, bytes, true};
     }
 }
 
@@ -226,9 +275,9 @@ void StoreHitMatrix(ScanHitEntry& entry, std::span<const float> data, const Came
     }
 }
 
-void TallyHit(UINT bytes, std::span<const float> data, const CameraScanHit& hit, bool patched)
+void TallyHit(UINT bytes, bool constant, std::span<const float> data, const CameraScanHit& hit, bool patched)
 {
-    const ScanKey key{bytes, hit.offset, hit.transposed, hit.strict, patched};
+    const ScanKey key{bytes, constant, hit.offset, hit.transposed, hit.strict, patched};
     const auto found = g_scanTallies.hits.find(key);
     if (found != g_scanTallies.hits.end())
     {
@@ -284,17 +333,104 @@ void TallyUnmatched208(UINT bytes, std::span<const float> data, bool patched)
     g_scanTallies.unmatched208.push_back(sample);
 }
 
-void TallyUpload(UINT bytes, std::span<const float> data, const std::vector<CameraScanHit>& hits, bool patched)
+void StoreScanReference(size_t slot, std::span<const float> data, size_t offset)
+{
+    if (offset + kScanMatrixFloats > data.size())
+    {
+        return;
+    }
+    std::copy_n(data.data() + offset, kScanMatrixFloats, g_scanReferences.matrices[slot].data());
+    g_scanReferences.seen[slot] = true;
+}
+
+void CaptureScanReferences(std::span<const float> data, CameraBufferKind kind)
+{
+    if (kind == CameraBufferKind::ViewProjection208)
+    {
+        StoreScanReference(kScanReferenceVp, data, kScanVp208Offset);
+        return;
+    }
+    if (kind == CameraBufferKind::ViewProjection272)
+    {
+        StoreScanReference(kScanReferenceVp272, data, kScanVp272Offset);
+        return;
+    }
+    if (kind == CameraBufferKind::Camera608)
+    {
+        StoreScanReference(kScanReferenceProjection, data, kScanProjection608Offset);
+        StoreScanReference(kScanReferenceRelative, data, kScanRelative608Offset);
+    }
+}
+
+struct InverseScanReferences
+{
+    std::vector<std::array<float, kScanMatrixFloats>> matrices;
+    std::vector<size_t> slots;
+};
+
+InverseScanReferences CurrentScanReferences()
+{
+    InverseScanReferences references;
+    for (size_t slot = 0; slot < kScanReferenceCount; ++slot)
+    {
+        if (g_scanReferences.seen[slot])
+        {
+            references.matrices.push_back(g_scanReferences.matrices[slot]);
+            references.slots.push_back(slot);
+        }
+    }
+    return references;
+}
+
+void TallyInverseHit(UINT bytes, bool constant, std::span<const float> data, const InverseScanHit& hit, size_t slot,
+    bool patched)
+{
+    const InverseScanKey key{bytes, constant, hit.offset, hit.transposed, slot, patched};
+    const auto found = g_scanTallies.inverseHits.find(key);
+    if (found != g_scanTallies.inverseHits.end())
+    {
+        ++found->second.count;
+        found->second.scale = hit.scale;
+        return;
+    }
+    InverseScanHitEntry entry{};
+    entry.count = 1;
+    entry.scale = hit.scale;
+    std::copy_n(data.data() + hit.offset, kScanMatrixFloats, entry.matrix.data());
+    g_scanTallies.inverseHits.emplace(key, entry);
+}
+
+void TallyInverseUpload(UINT bytes, bool constant, std::span<const float> data, bool patched)
+{
+    const InverseScanReferences references = CurrentScanReferences();
+    if (references.matrices.empty())
+    {
+        return;
+    }
+    for (const InverseScanHit& hit : ScanInverseOf(data, references.matrices))
+    {
+        TallyInverseHit(bytes, constant, data, hit, references.slots[hit.reference], patched);
+    }
+}
+
+void TallyBoxedUpdate(UINT bytes)
+{
+    ++g_scanTallies.boxed[bytes];
+}
+
+void TallyUpload(UINT bytes, bool constant, std::span<const float> data, const std::vector<CameraScanHit>& hits,
+    bool patched)
 {
     ++g_scanTallies.uploads[bytes];
     for (const CameraScanHit& hit : hits)
     {
-        TallyHit(bytes, data, hit, patched);
+        TallyHit(bytes, constant, data, hit, patched);
     }
+    TallyInverseUpload(bytes, constant, data, patched);
     TallyUnmatched208(bytes, data, patched);
 }
 
-void ScanUpload(UINT bytes, const float* floats, size_t floatCount)
+void ScanUpload(UINT bytes, bool constant, const float* floats, size_t floatCount)
 {
     if (!g_scanning.load())
     {
@@ -304,38 +440,60 @@ void ScanUpload(UINT bytes, const float* floats, size_t floatCount)
     const float p11 = g_p11.load();
     const std::span<const float> data(floats, floatCount);
     std::vector<CameraScanHit> hits;
-    bool patched = false;
+    CameraBufferKind kind = CameraBufferKind::None;
     if (p00 != 0.0f && p11 != 0.0f)
     {
         hits = ScanCameraLike(data, p00, p11);
-        patched = ClassifyCameraBuffer(data, p00, p11) != CameraBufferKind::None;
+        kind = ClassifyCameraBuffer(data, p00, p11);
     }
     std::lock_guard lock(g_scanMutex);
     if (!g_scanning.load())
     {
         return;
     }
-    TallyUpload(bytes, data, hits, patched);
+    if (kind != CameraBufferKind::None)
+    {
+        CaptureScanReferences(data, kind);
+    }
+    TallyUpload(bytes, constant, data, hits, kind != CameraBufferKind::None);
 }
 
 void ScanMappedUpload(const MappedBuffer& mapped)
 {
-    ScanUpload(mapped.bytes, static_cast<const float*>(mapped.data), mapped.bytes / sizeof(float));
+    ScanUpload(
+        mapped.bytes, mapped.constant, static_cast<const float*>(mapped.data), mapped.bytes / sizeof(float));
 }
 
 void ScanUntrackedUpdate(ID3D11Resource* resource, const D3D11_BOX* box, const void* data)
 {
-    if (!box && data && g_scanning.load())
+    if (!g_scanning.load())
     {
-        if (const UINT bytes = ScanConstantBufferBytes(resource))
+        return;
+    }
+    const ScanBuffer scan = ScanAnyBuffer(resource);
+    if (scan.bytes == 0)
+    {
+        return;
+    }
+    if (box)
+    {
+        std::lock_guard lock(g_scanMutex);
+        if (!g_scanning.load())
         {
-            ScanUpload(bytes, static_cast<const float*>(data), bytes / sizeof(float));
+            return;
         }
+        TallyBoxedUpdate(scan.bytes);
+        return;
+    }
+    if (data)
+    {
+        ScanUpload(scan.bytes, scan.constant, static_cast<const float*>(data), scan.bytes / sizeof(float));
     }
 }
 
 using SizeCount = std::pair<UINT, uint64_t>;
 using HitCount = std::pair<ScanKey, ScanHitEntry>;
+using InverseHitCount = std::pair<InverseScanKey, InverseScanHitEntry>;
 
 bool SizeOrder(const SizeCount& a, const SizeCount& b)
 {
@@ -377,6 +535,26 @@ std::vector<HitCount> TopHits(const std::map<ScanKey, ScanHitEntry>& hits)
     return sorted;
 }
 
+bool InverseHitOrder(const InverseHitCount& a, const InverseHitCount& b)
+{
+    if (a.second.count != b.second.count)
+    {
+        return a.second.count > b.second.count;
+    }
+    return a.first < b.first;
+}
+
+std::vector<InverseHitCount> TopInverseHits(const std::map<InverseScanKey, InverseScanHitEntry>& hits)
+{
+    std::vector<InverseHitCount> sorted(hits.begin(), hits.end());
+    std::sort(sorted.begin(), sorted.end(), InverseHitOrder);
+    if (sorted.size() > kScanTopHits)
+    {
+        sorted.resize(kScanTopHits);
+    }
+    return sorted;
+}
+
 std::string FormatScanSummary(const ScanTallies& tallies)
 {
     uint64_t total = 0;
@@ -395,10 +573,11 @@ std::string FormatScanSummary(const ScanTallies& tallies)
 
 std::string FormatScanHit(const ScanKey& key, const ScanHitEntry& entry)
 {
-    std::string line = "cbscan hit bytes=" + std::to_string(key.bytes) + " off=" + std::to_string(key.offset) + " T="
-        + (key.transposed ? "1" : "0") + " strict=" + (key.strict ? "1" : "0") + " patched="
-        + (key.patched ? "1" : "0") + " count=" + std::to_string(entry.count)
-        + " zrow=" + std::to_string(entry.zRowRatio) + " w=" + std::to_string(entry.row2w) + " m=";
+    std::string line = "cbscan hit bytes=" + std::to_string(key.bytes) + " cb=" + (key.cb ? "1" : "0") + " off="
+        + std::to_string(key.offset) + " T=" + (key.transposed ? "1" : "0") + " strict="
+        + (key.strict ? "1" : "0") + " patched=" + (key.patched ? "1" : "0") + " count="
+        + std::to_string(entry.count) + " zrow=" + std::to_string(entry.zRowRatio) + " w="
+        + std::to_string(entry.row2w) + " m=";
     for (size_t i = 0; i < entry.matrix.size(); ++i)
     {
         line += (i == 0 ? "" : " ") + std::to_string(entry.matrix[i]);
@@ -412,6 +591,57 @@ void LogScanHits(const ScanTallies& tallies)
     {
         Log(FormatScanHit(key, entry));
     }
+}
+
+const char* InverseReferenceName(size_t reference)
+{
+    switch (reference)
+    {
+    case kScanReferenceVp:
+        return "vp";
+    case kScanReferenceProjection:
+        return "p";
+    case kScanReferenceRelative:
+        return "rel";
+    default:
+        break;
+    }
+    return "vp272";
+}
+
+std::string FormatInverseScanHit(const InverseScanKey& key, const InverseScanHitEntry& entry)
+{
+    std::string line = "cbscan inv bytes=" + std::to_string(key.bytes) + " cb=" + (key.cb ? "1" : "0") + " off="
+        + std::to_string(key.offset) + " T=" + (key.transposed ? "1" : "0") + " ref="
+        + InverseReferenceName(key.reference) + " patched=" + (key.patched ? "1" : "0") + " count="
+        + std::to_string(entry.count) + " s=" + std::to_string(entry.scale) + " m=";
+    for (size_t i = 0; i < entry.matrix.size(); ++i)
+    {
+        line += (i == 0 ? "" : " ") + std::to_string(entry.matrix[i]);
+    }
+    return line;
+}
+
+void LogInverseScanHits(const ScanTallies& tallies)
+{
+    for (const auto& [key, entry] : TopInverseHits(tallies.inverseHits))
+    {
+        Log(FormatInverseScanHit(key, entry));
+    }
+}
+
+void LogScanBoxed(const ScanTallies& tallies)
+{
+    if (tallies.boxed.empty())
+    {
+        return;
+    }
+    std::string line = "cbscan boxed:";
+    for (const auto& [bytes, count] : TopSizes(tallies.boxed))
+    {
+        line += " " + std::to_string(bytes) + "x" + std::to_string(count);
+    }
+    Log(line);
 }
 
 void LogScanUnmatched208(const ScanTallies& tallies)
@@ -431,6 +661,8 @@ void LogScanReport(const ScanTallies& tallies)
 {
     Log(FormatScanSummary(tallies));
     LogScanHits(tallies);
+    LogInverseScanHits(tallies);
+    LogScanBoxed(tallies);
     LogScanUnmatched208(tallies);
 }
 
@@ -440,8 +672,16 @@ ScanTallies TakeScanTallies()
     ScanTallies tallies;
     tallies.uploads.swap(g_scanTallies.uploads);
     tallies.hits.swap(g_scanTallies.hits);
+    tallies.inverseHits.swap(g_scanTallies.inverseHits);
+    tallies.boxed.swap(g_scanTallies.boxed);
     tallies.unmatched208.swap(g_scanTallies.unmatched208);
     return tallies;
+}
+
+void ResetScanReferences()
+{
+    std::lock_guard lock(g_scanMutex);
+    g_scanReferences = ScanReferences{};
 }
 
 void EndScanWindow()
@@ -482,7 +722,7 @@ void STDMETHODCALLTYPE HookUnmap(ID3D11DeviceContext* self, ID3D11Resource* reso
         const MappedBuffer mapped = *t_mapped;
         t_mapped.reset();
         ScanMappedUpload(mapped);
-        if (mapped.bytes == kBytes208 || mapped.bytes == kBytes272 || mapped.bytes == kBytes608)
+        if (mapped.constant && (mapped.bytes == kBytes208 || mapped.bytes == kBytes272 || mapped.bytes == kBytes608))
         {
             PatchData(self, std::span<float>(static_cast<float*>(mapped.data), mapped.bytes / sizeof(float)), g_viaMap);
         }
@@ -503,7 +743,7 @@ void STDMETHODCALLTYPE HookUpdateSubresource(ID3D11DeviceContext* self, ID3D11Re
         original(self, resource, sub, box, data, rowPitch, depthPitch);
         return;
     }
-    ScanUpload(bytes, static_cast<const float*>(data), bytes / sizeof(float));
+    ScanUpload(bytes, true, static_cast<const float*>(data), bytes / sizeof(float));
     // The source belongs to the caller and may be reused, so patch a copy.
     std::array<float, kFloatsMax> copy{};
     std::memcpy(copy.data(), data, bytes);
@@ -560,6 +800,7 @@ void Tick()
     g_scanPollCountdown = kScanPollFrames;
     if (ConsumeScanTrigger())
     {
+        ResetScanReferences();
         g_scanWindowLeft = kScanWindowFrames;
         g_scanning.store(true);
         Log("cbscan: armed");

@@ -502,6 +502,261 @@ int TestScanNaN(const TestScene& scene)
     }
     return 0;
 }
+
+using AugmentedMatrix = std::array<std::array<float, 8>, 4>;
+
+void AugmentTestMatrix(AugmentedMatrix& augmented, const Matrix16& matrix)
+{
+    for (size_t row = 0; row < 4; ++row)
+    {
+        for (size_t column = 0; column < 4; ++column)
+        {
+            augmented[row][column] = matrix.m[row * 4 + column];
+            augmented[row][4 + column] = (row == column) ? 1.0f : 0.0f;
+        }
+    }
+}
+
+size_t TestPivotRow(const AugmentedMatrix& augmented, size_t column)
+{
+    size_t pivot = column;
+    for (size_t row = column + 1; row < 4; ++row)
+    {
+        if (std::fabs(augmented[row][column]) > std::fabs(augmented[pivot][column]))
+        {
+            pivot = row;
+        }
+    }
+    return pivot;
+}
+
+void SwapTestRows(AugmentedMatrix& augmented, size_t a, size_t b)
+{
+    for (size_t k = 0; k < 8; ++k)
+    {
+        const float temp = augmented[a][k];
+        augmented[a][k] = augmented[b][k];
+        augmented[b][k] = temp;
+    }
+}
+
+void NormalizeTestPivot(AugmentedMatrix& augmented, size_t column)
+{
+    const float divisor = augmented[column][column];
+    for (size_t k = 0; k < 8; ++k)
+    {
+        augmented[column][k] /= divisor;
+    }
+}
+
+void EliminateTestColumn(AugmentedMatrix& augmented, size_t column)
+{
+    for (size_t row = 0; row < 4; ++row)
+    {
+        if (row == column)
+        {
+            continue;
+        }
+        const float factor = augmented[row][column];
+        for (size_t k = 0; k < 8; ++k)
+        {
+            augmented[row][k] -= factor * augmented[column][k];
+        }
+    }
+}
+
+bool StepTestColumn(AugmentedMatrix& augmented, size_t column)
+{
+    const size_t pivot = TestPivotRow(augmented, column);
+    if (std::fabs(augmented[pivot][column]) <= 1e-9f)
+    {
+        return false;
+    }
+    SwapTestRows(augmented, column, pivot);
+    NormalizeTestPivot(augmented, column);
+    EliminateTestColumn(augmented, column);
+    return true;
+}
+
+std::optional<Matrix16> InvertTestMatrix(const Matrix16& matrix)
+{
+    AugmentedMatrix augmented{};
+    AugmentTestMatrix(augmented, matrix);
+    for (size_t column = 0; column < 4; ++column)
+    {
+        if (!StepTestColumn(augmented, column))
+        {
+            return std::nullopt;
+        }
+    }
+    Matrix16 result{};
+    for (size_t row = 0; row < 4; ++row)
+    {
+        for (size_t column = 0; column < 4; ++column)
+        {
+            result.m[row * 4 + column] = augmented[row][4 + column];
+        }
+    }
+    return result;
+}
+
+std::array<float, 16> ToFloatArray(const Matrix16& matrix)
+{
+    std::array<float, 16> result{};
+    for (size_t i = 0; i < 16; ++i)
+    {
+        result[i] = matrix.m[i];
+    }
+    return result;
+}
+
+Matrix16 ScaledTestMatrix(const Matrix16& matrix, float scale)
+{
+    Matrix16 result = matrix;
+    for (size_t i = 0; i < 16; ++i)
+    {
+        result.m[i] *= scale;
+    }
+    return result;
+}
+
+int TestInverseHit(const TestScene& scene)
+{
+    const std::optional<Matrix16> inverse = InvertTestMatrix(scene.viewProjection);
+    if (!inverse)
+    {
+        return Fail("inverse helper inverts VP");
+    }
+    std::vector<float> data(64, 0.0f);
+    StoreRows(data, 20, *inverse);
+    std::array<std::array<float, 16>, 1> references{ToFloatArray(scene.viewProjection)};
+    const std::vector<InverseScanHit> hits = ScanInverseOf(data, references);
+    if (hits.size() != 1)
+    {
+        return Fail("inverse scan finds one hit");
+    }
+    const InverseScanHit& hit = hits[0];
+    if (hit.offset != 20 || hit.transposed || hit.reference != 0 || !Near(hit.scale, 1.0f, 1e-3f))
+    {
+        return Fail("inverse hit fields");
+    }
+    return 0;
+}
+
+int TestInverseHitTransposed(const TestScene& scene)
+{
+    const std::optional<Matrix16> inverse = InvertTestMatrix(scene.viewProjection);
+    if (!inverse)
+    {
+        return Fail("inverse helper inverts VP");
+    }
+    std::vector<float> data(64, 0.0f);
+    StoreRows(data, 20, Transposed(*inverse));
+    std::array<std::array<float, 16>, 1> references{ToFloatArray(scene.viewProjection)};
+    const std::vector<InverseScanHit> hits = ScanInverseOf(data, references);
+    if (hits.size() != 1)
+    {
+        return Fail("inverse scan finds transposed hit");
+    }
+    const InverseScanHit& hit = hits[0];
+    if (hit.offset != 20 || !hit.transposed || hit.reference != 0 || !Near(hit.scale, 1.0f, 1e-3f))
+    {
+        return Fail("inverse transposed hit fields");
+    }
+    return 0;
+}
+
+int TestInverseScaled(const TestScene& scene)
+{
+    const std::optional<Matrix16> inverse = InvertTestMatrix(scene.viewProjection);
+    if (!inverse)
+    {
+        return Fail("inverse helper inverts VP");
+    }
+    std::vector<float> data(64, 0.0f);
+    StoreRows(data, 0, ScaledTestMatrix(*inverse, 2.0f));
+    std::array<std::array<float, 16>, 1> references{ToFloatArray(scene.viewProjection)};
+    const std::vector<InverseScanHit> hits = ScanInverseOf(data, references);
+    if (hits.size() != 1)
+    {
+        return Fail("scaled inverse finds one hit");
+    }
+    const InverseScanHit& hit = hits[0];
+    if (hit.offset != 0 || hit.transposed || !Near(hit.scale, 2.0f, 1e-3f))
+    {
+        return Fail("scaled inverse hit fields");
+    }
+    return 0;
+}
+
+int TestInverseSelfReject(const TestScene& scene)
+{
+    std::vector<float> data(64, 0.0f);
+    StoreRows(data, 20, scene.viewProjection);
+    std::array<std::array<float, 16>, 1> references{ToFloatArray(scene.viewProjection)};
+    if (!ScanInverseOf(data, references).empty())
+    {
+        return Fail("VP itself is no inverse hit");
+    }
+    return 0;
+}
+
+int TestInverseReferenceSelect(const TestScene& scene)
+{
+    const std::optional<Matrix16> inverse = InvertTestMatrix(scene.projection);
+    if (!inverse)
+    {
+        return Fail("inverse helper inverts P");
+    }
+    std::vector<float> data(64, 0.0f);
+    StoreRows(data, 0, *inverse);
+    std::array<std::array<float, 16>, 2> references{
+        ToFloatArray(scene.projection), ToFloatArray(scene.viewProjection)};
+    const std::vector<InverseScanHit> hits = ScanInverseOf(data, references);
+    if (hits.size() != 1 || hits[0].reference != 0)
+    {
+        return Fail("inverse picks projection reference");
+    }
+    return 0;
+}
+
+int TestInverseNaN(const TestScene& scene)
+{
+    const std::optional<Matrix16> inverse = InvertTestMatrix(scene.viewProjection);
+    if (!inverse)
+    {
+        return Fail("inverse helper inverts VP");
+    }
+    std::vector<float> data(64, 0.0f);
+    StoreRows(data, 20, *inverse);
+    data[25] = std::numeric_limits<float>::quiet_NaN();
+    std::array<std::array<float, 16>, 1> references{ToFloatArray(scene.viewProjection)};
+    for (const InverseScanHit& hit : ScanInverseOf(data, references))
+    {
+        if (hit.offset == 20)
+        {
+            return Fail("inverse skips NaN window");
+        }
+    }
+    return 0;
+}
+
+int TestInverseEmptyReferences(const TestScene& scene)
+{
+    const std::optional<Matrix16> inverse = InvertTestMatrix(scene.viewProjection);
+    if (!inverse)
+    {
+        return Fail("inverse helper inverts VP");
+    }
+    std::vector<float> data(64, 0.0f);
+    StoreRows(data, 20, *inverse);
+    const std::vector<std::array<float, 16>> noReferences;
+    if (!ScanInverseOf(data, noReferences).empty())
+    {
+        return Fail("inverse needs references");
+    }
+    return 0;
+}
 }
 
 int main()
@@ -513,7 +768,9 @@ int main()
     }
     if (TestClassify(*scene) || TestReject(*scene) || TestClassify272() || TestReject272() || TestJitter208(*scene)
         || TestJitter608(*scene) || TestJitter272() || TestPixel() || TestScanRows(*scene) || TestScanTransposed(*scene)
-        || TestScanDepthRow(*scene) || TestScanReject() || TestScanNaN(*scene))
+        || TestScanDepthRow(*scene) || TestScanReject() || TestScanNaN(*scene) || TestInverseHit(*scene)
+        || TestInverseHitTransposed(*scene) || TestInverseScaled(*scene) || TestInverseSelfReject(*scene)
+        || TestInverseReferenceSelect(*scene) || TestInverseNaN(*scene) || TestInverseEmptyReferences(*scene))
     {
         return 1;
     }

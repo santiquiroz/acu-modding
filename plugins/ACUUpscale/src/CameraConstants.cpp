@@ -154,6 +154,81 @@ void TransposeWindow(const float* rows, float* transposed)
     }
 }
 
+void MultiplyWindow(const float* window, const float* reference, float* product)
+{
+    for (size_t row = 0; row < 4; ++row)
+    {
+        for (size_t column = 0; column < 4; ++column)
+        {
+            double sum = 0.0;
+            for (size_t k = 0; k < 4; ++k)
+            {
+                sum += static_cast<double>(window[row * 4 + k]) * reference[k * 4 + column];
+            }
+            product[row * 4 + column] = static_cast<float>(sum);
+        }
+    }
+}
+
+float TraceScale(const float* product)
+{
+    return (product[0] + product[5] + product[10] + product[15]) * 0.25f;
+}
+
+bool IsScaledIdentity(const float* product, float scale)
+{
+    const float tolerance = 1e-2f * std::fabs(scale);
+    for (size_t i = 0; i < kMatrixFloats; ++i)
+    {
+        const float expected = (i / 4 == i % 4) ? scale : 0.0f;
+        if (std::fabs(product[i] - expected) > tolerance)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool IsInverseOfReference(const float* window, const float* reference, float& scale)
+{
+    std::array<float, kMatrixFloats> product{};
+    MultiplyWindow(window, reference, product.data());
+    const float s = TraceScale(product.data());
+    if (std::fabs(s) <= 1e-6f || !IsScaledIdentity(product.data(), s))
+    {
+        return false;
+    }
+    scale = s;
+    return true;
+}
+
+void ScanInverseOrientation(std::vector<InverseScanHit>& hits, const float* window, size_t offset, bool transposed,
+    std::span<const std::array<float, 16>> references)
+{
+    for (size_t k = 0; k < references.size(); ++k)
+    {
+        float scale = 0.0f;
+        if (IsInverseOfReference(window, references[k].data(), scale))
+        {
+            hits.push_back({offset, transposed, k, scale});
+        }
+    }
+}
+
+void ScanInverseWindow(std::vector<InverseScanHit>& hits, std::span<const float> data, size_t offset,
+    std::span<const std::array<float, 16>> references)
+{
+    const float* rows = data.data() + offset;
+    if (!IsFiniteWindow(rows))
+    {
+        return;
+    }
+    ScanInverseOrientation(hits, rows, offset, false, references);
+    std::array<float, kMatrixFloats> transposed{};
+    TransposeWindow(rows, transposed.data());
+    ScanInverseOrientation(hits, transposed.data(), offset, true, references);
+}
+
 void ScanWindow(std::vector<CameraScanHit>& hits, std::span<const float> data, size_t offset, float p00, float p11)
 {
     const float* rows = data.data() + offset;
@@ -206,6 +281,17 @@ std::vector<CameraScanHit> ScanCameraLike(std::span<const float> data, float p00
     for (size_t offset = 0; offset + kMatrixFloats <= data.size(); offset += 4)
     {
         ScanWindow(hits, data, offset, p00, p11);
+    }
+    return hits;
+}
+
+std::vector<InverseScanHit> ScanInverseOf(
+    std::span<const float> data, std::span<const std::array<float, 16>> references)
+{
+    std::vector<InverseScanHit> hits;
+    for (size_t offset = 0; offset + kMatrixFloats <= data.size(); offset += 4)
+    {
+        ScanInverseWindow(hits, data, offset, references);
     }
     return hits;
 }

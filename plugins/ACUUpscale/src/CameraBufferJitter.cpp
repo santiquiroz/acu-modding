@@ -17,9 +17,11 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <mutex>
 #include <span>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -55,6 +57,8 @@ constexpr size_t kScanReferenceVp = 0;
 constexpr size_t kScanReferenceProjection = 1;
 constexpr size_t kScanReferenceRelative = 2;
 constexpr size_t kScanReferenceVp272 = 3;
+constexpr int kDumpFrames = 4;
+constexpr size_t kDumpMaxBytes = 32 * 1024 * 1024;
 constexpr size_t kScanVp208Offset = 0;
 constexpr size_t kScanProjection608Offset = 40;
 constexpr size_t kScanRelative608Offset = 72;
@@ -211,6 +215,10 @@ int g_scanWindowLeft = 0;
 std::mutex g_scanMutex;
 ScanTallies g_scanTallies;
 ScanReferences g_scanReferences;
+std::atomic<bool> g_dumping{false};
+std::atomic<int> g_scanFrame{0};
+std::vector<uint8_t> g_dumpBuffer;
+size_t g_dumpRecords = 0;
 
 UINT ConstantBufferBytes(ID3D11Resource* resource)
 {
@@ -772,6 +780,40 @@ void TallyUpload(UINT bytes, bool constant, std::span<const float> data, const s
     TallyUnmatched208(bytes, data, patched);
 }
 
+void AppendDumpBytes(const void* data, size_t size)
+{
+    const uint8_t* begin = static_cast<const uint8_t*>(data);
+    g_dumpBuffer.insert(g_dumpBuffer.end(), begin, begin + size);
+}
+
+void AppendDumpRecord(UINT bytes, bool constant, const float* floats, size_t floatCount, CameraBufferKind kind)
+{
+    if (!g_dumping.load() || g_scanFrame.load() >= kDumpFrames)
+    {
+        return;
+    }
+    if (g_dumpBuffer.size() >= kDumpMaxBytes)
+    {
+        return;
+    }
+    const uint32_t frame = static_cast<uint32_t>(g_scanFrame.load());
+    uint32_t recordBytes = bytes;
+    if (recordBytes != static_cast<uint32_t>(floatCount * sizeof(float)))
+    {
+        recordBytes = static_cast<uint32_t>(floatCount * sizeof(float));
+    }
+    const uint8_t constantByte = constant ? static_cast<uint8_t>(1) : static_cast<uint8_t>(0);
+    const uint8_t kindByte = static_cast<uint8_t>(kind);
+    const uint16_t reserved = 0;
+    AppendDumpBytes(&frame, sizeof(frame));
+    AppendDumpBytes(&recordBytes, sizeof(recordBytes));
+    AppendDumpBytes(&constantByte, sizeof(constantByte));
+    AppendDumpBytes(&kindByte, sizeof(kindByte));
+    AppendDumpBytes(&reserved, sizeof(reserved));
+    AppendDumpBytes(floats, recordBytes);
+    ++g_dumpRecords;
+}
+
 void ScanUpload(UINT bytes, bool constant, const float* floats, size_t floatCount)
 {
     if (!g_scanning.load())
@@ -793,6 +835,7 @@ void ScanUpload(UINT bytes, bool constant, const float* floats, size_t floatCoun
     {
         return;
     }
+    AppendDumpRecord(bytes, constant, floats, floatCount, kind);
     if (kind != CameraBufferKind::None)
     {
         CaptureScanReferences(data, kind);
@@ -1227,10 +1270,74 @@ void ResetUpdate1Tallies()
     g_scanTallies.update1Other = 0;
 }
 
+bool ConsumeDumpTrigger()
+{
+    const auto trigger = AbsolutePathInThisDLLDirectory("ACUUpscale-cbdump.txt");
+    std::error_code error;
+    if (!std::filesystem::exists(trigger, error))
+    {
+        return false;
+    }
+    std::filesystem::remove(trigger, error);
+    return true;
+}
+
+void ResetDump()
+{
+    std::lock_guard lock(g_scanMutex);
+    g_dumpBuffer.clear();
+    g_dumpRecords = 0;
+    g_scanFrame.store(0);
+}
+
+bool WriteDumpFile(const std::vector<uint8_t>& buffer)
+{
+    std::ofstream out(
+        AbsolutePathInThisDLLDirectory("ACUUpscale-cbdump.bin"), std::ios::binary | std::ios::trunc);
+    if (!out)
+    {
+        return false;
+    }
+    out.write("CBD1", 4);
+    if (!buffer.empty())
+    {
+        out.write(
+            reinterpret_cast<const char*>(buffer.data()), static_cast<std::streamsize>(buffer.size()));
+    }
+    out.flush();
+    return static_cast<bool>(out);
+}
+
+void WriteDump()
+{
+    if (!g_dumping.load())
+    {
+        return;
+    }
+    std::vector<uint8_t> buffer;
+    size_t records = 0;
+    {
+        std::lock_guard lock(g_scanMutex);
+        buffer.swap(g_dumpBuffer);
+        records = g_dumpRecords;
+        g_dumpRecords = 0;
+        g_dumping.store(false);
+    }
+    const size_t bytes = buffer.size();
+    if (!WriteDumpFile(buffer))
+    {
+        Log("cbscan dump: write failed");
+        return;
+    }
+    Log("cbscan dump: " + std::to_string(records) + " records " + std::to_string(bytes)
+        + " bytes -> ACUUpscale-cbdump.bin");
+}
+
 void EndScanWindow()
 {
     g_scanning.store(false);
     LogScanReport(TakeScanTallies());
+    WriteDump();
 }
 
 bool ConsumeScanTrigger()
@@ -1364,6 +1471,7 @@ void Tick()
 {
     if (g_scanWindowLeft > 0)
     {
+        g_scanFrame.fetch_add(1);
         if (--g_scanWindowLeft == 0)
         {
             EndScanWindow();
@@ -1379,6 +1487,8 @@ void Tick()
     {
         ResetScanReferences();
         ResetUpdate1Tallies();
+        ResetDump();
+        g_dumping.store(ConsumeDumpTrigger());
         g_scanWindowLeft = kScanWindowFrames;
         g_scanning.store(true);
         Log("cbscan: armed");

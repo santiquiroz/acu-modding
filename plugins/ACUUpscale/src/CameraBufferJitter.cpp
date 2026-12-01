@@ -85,6 +85,8 @@ std::atomic<int> g_pixel128{0};
 std::atomic<int> g_tan112{0};
 std::atomic<int> g_tile7008{0};
 std::atomic<int> g_tile5200{0};
+std::atomic<uint32_t> g_kindMask{0xFFFFFFFF};
+std::atomic<int> g_masked{0};
 std::atomic<int> g_viaMap{0};
 std::atomic<int> g_viaUpdate{0};
 std::atomic<int> g_unmatched608{0};
@@ -449,6 +451,11 @@ void PatchData(ID3D11DeviceContext* self, std::span<float> data, std::atomic<int
     const std::optional<ClipOffset> offset = offsetForUpload(self);
     if (!offset)
     {
+        return;
+    }
+    if ((g_kindMask.load() & (1u << static_cast<uint32_t>(kind))) == 0)
+    {
+        g_masked.fetch_add(1);
         return;
     }
     ApplyClipJitter(data, kind, *offset);
@@ -1496,6 +1503,11 @@ void SetProjectionScale(float p00, float p11)
     g_p11.store(p11);
 }
 
+void SetKindMask(uint32_t mask)
+{
+    g_kindMask.store(mask);
+}
+
 void Tick()
 {
     if (g_scanWindowLeft > 0)
@@ -1536,6 +1548,7 @@ std::string TakeStats()
     const int tan112 = g_tan112.exchange(0);
     const int tile7008 = g_tile7008.exchange(0);
     const int tile5200 = g_tile5200.exchange(0);
+    const int masked = g_masked.exchange(0);
     const int map = g_viaMap.exchange(0);
     const int update = g_viaUpdate.exchange(0);
     const int unmatched608 = g_unmatched608.exchange(0);
@@ -1547,7 +1560,8 @@ std::string TakeStats()
     return "camera608 " + std::to_string(camera608) + " alt608 " + std::to_string(alt608) + " vp208 "
         + std::to_string(vp208) + " vp272 " + std::to_string(vp272) + " inv496 " + std::to_string(inv496) + " vp4912 "
         + std::to_string(vp4912) + " px128 " + std::to_string(px128) + " tan112 " + std::to_string(tan112)
-        + " tile7008 " + std::to_string(tile7008) + " tile5200 " + std::to_string(tile5200) + " via map "
+        + " tile7008 " + std::to_string(tile7008) + " tile5200 " + std::to_string(tile5200) + " masked "
+        + std::to_string(masked) + " via map "
         + std::to_string(map) + " update "
         + std::to_string(update) + " unmatched 608/208/272/496/4912/128 " + std::to_string(unmatched608) + "/"
         + std::to_string(unmatched208) + "/" + std::to_string(unmatched272) + "/" + std::to_string(unmatched496) + "/"

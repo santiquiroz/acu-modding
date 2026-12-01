@@ -89,6 +89,7 @@ bool g_installed = false;
 int g_framesUntilPoll = 0;
 std::optional<PixelOffset> g_spec;
 std::optional<PixelOffset> g_fileSpec;
+uint32_t g_kindMask = 0xFFFFFFFF;
 std::atomic<bool> g_halton{false};
 std::atomic<bool> g_multipleTargetsOnly{false};
 std::atomic<bool> g_fileConstantBuffer{false};  // "cb" token in ACUUpscale-jitter.txt
@@ -410,17 +411,33 @@ bool InstallHooks()
         && WriteVtableSlot(vtable, D::OMSetRenderTargetsAndUnorderedAccessViews, reinterpret_cast<void*>(&HookOMSetRenderTargetsAndUAVs));
 }
 
+void ApplyKindMask(uint32_t mask)
+{
+    CameraBufferJitter::SetKindMask(mask);
+    if (mask == g_kindMask)
+    {
+        return;
+    }
+    g_kindMask = mask;
+    std::ostringstream line;
+    line << "jitter kind mask: " << std::hex << mask;
+    Log(line.str());
+}
+
 std::optional<PixelOffset> ReadSpecFile()
 {
     std::ifstream file(AbsolutePathInThisDLLDirectory("ACUUpscale-jitter.txt"));
     if (!file)
     {
         g_fileConstantBuffer.store(false);
+        ApplyKindMask(0xFFFFFFFF);
         return std::nullopt;
     }
     std::stringstream content;
     content << file.rdbuf();
     std::string text = content.str();
+    const uint32_t kindMask = ExtractKindMask(text);
+    ApplyKindMask(kindMask);
     const size_t multipleTargets = text.find("mrt");
     g_multipleTargetsOnly.store(multipleTargets != std::string::npos);
     if (multipleTargets != std::string::npos)

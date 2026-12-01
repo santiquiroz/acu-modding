@@ -13,6 +13,23 @@ bool IsWhitespace(char value)
     return value == ' ' || value == '\t' || value == '\r' || value == '\n';
 }
 
+int HexDigit(char value)
+{
+    if (value >= '0' && value <= '9')
+    {
+        return value - '0';
+    }
+    if (value >= 'a' && value <= 'f')
+    {
+        return value - 'a' + 10;
+    }
+    if (value >= 'A' && value <= 'F')
+    {
+        return value - 'A' + 10;
+    }
+    return -1;
+}
+
 bool ParseNumber(std::string_view text, float& value)
 {
     if (text.empty())
@@ -109,6 +126,37 @@ std::optional<PixelOffset> ParseJitterSpec(std::string_view text)
     }
     skipWhitespace();
     return position == text.size() ? std::optional<PixelOffset>(result) : std::nullopt;
+}
+
+uint32_t ExtractKindMask(std::string& text)
+{
+    const size_t start = text.find("mask=");
+    if (start == std::string::npos)
+    {
+        return 0xFFFFFFFF;
+    }
+    size_t end = start + 5;
+    while (end < text.size() && !IsWhitespace(text[end]))
+    {
+        ++end;
+    }
+    const std::string digits = text.substr(start + 5, end - start - 5);
+    text.erase(start, end - start);
+    if (digits.empty() || digits.size() > 8)
+    {
+        return 0xFFFFFFFF;
+    }
+    uint32_t value = 0;
+    for (char digit : digits)
+    {
+        const int hex = HexDigit(digit);
+        if (hex < 0)
+        {
+            return 0xFFFFFFFF;
+        }
+        value = value * 16 + static_cast<uint32_t>(hex);
+    }
+    return value;
 }
 
 float Halton(uint32_t index, uint32_t base)

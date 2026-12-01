@@ -3,6 +3,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <string>
 #include <string_view>
 
 namespace
@@ -56,6 +57,64 @@ int TestParse()
         {
             return Fail("reject invalid jitter spec");
         }
+    }
+    return 0;
+}
+
+int TestKindMask()
+{
+    std::string first = "cb 0.25 0.25 mask=7f7";
+    if (ExtractKindMask(first) != 0x7F7)
+    {
+        return Fail("kind mask basic value");
+    }
+    if (first.find("mask=") != std::string::npos)
+    {
+        return Fail("kind mask token erased");
+    }
+    first.erase(first.find("cb"), 2);
+    const auto firstSpec = ParseJitterSpec(first);
+    if (!firstSpec || firstSpec->x != 0.25f || firstSpec->y != 0.25f)
+    {
+        return Fail("kind mask rest parses");
+    }
+    std::string second = "0 0";
+    if (ExtractKindMask(second) != 0xFFFFFFFF)
+    {
+        return Fail("kind mask absent");
+    }
+    if (second != "0 0")
+    {
+        return Fail("kind mask absent leaves text");
+    }
+    std::string third = "mask=FFFF 1 2";
+    if (ExtractKindMask(third) != 0xFFFF)
+    {
+        return Fail("kind mask leading token");
+    }
+    const auto thirdSpec = ParseJitterSpec(third);
+    if (!thirdSpec || thirdSpec->x != 1.0f || thirdSpec->y != 2.0f)
+    {
+        return Fail("kind mask leading rest parses");
+    }
+    std::string fourth = "1 2 mask=xyz";
+    if (ExtractKindMask(fourth) != 0xFFFFFFFF)
+    {
+        return Fail("kind mask malformed value");
+    }
+    if (fourth.find("mask=") != std::string::npos)
+    {
+        return Fail("kind mask malformed erased");
+    }
+    const auto fourthSpec = ParseJitterSpec(fourth);
+    if (!fourthSpec || fourthSpec->x != 1.0f || fourthSpec->y != 2.0f)
+    {
+        return Fail("kind mask malformed rest parses");
+    }
+    std::string fifth = "1 2 mask=123456789";
+    if (ExtractKindMask(fifth) != 0xFFFFFFFF)
+    {
+        return Fail("kind mask too long");
     }
     return 0;
 }
@@ -306,7 +365,7 @@ int TestCurrentToPreviousMove()
 
 int main()
 {
-    if (TestParse() || TestHalton() || TestNeedsComposite() || TestRenderScaleTarget() || TestMatrices() || TestCurrentToPreviousStatic() || TestCurrentToPreviousMove())
+    if (TestParse() || TestKindMask() || TestHalton() || TestNeedsComposite() || TestRenderScaleTarget() || TestMatrices() || TestCurrentToPreviousStatic() || TestCurrentToPreviousMove())
     {
         return 1;
     }

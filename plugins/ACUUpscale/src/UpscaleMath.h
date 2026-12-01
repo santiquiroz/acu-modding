@@ -2,6 +2,7 @@
 #include <array>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <string_view>
 
 #include "ProbeFormat.h"
@@ -9,6 +10,7 @@
 struct PixelOffset { float x; float y; };
 
 std::optional<PixelOffset> ParseJitterSpec(std::string_view text);
+uint32_t ExtractKindMask(std::string& text);
 
 float Halton(uint32_t index, uint32_t base);
 uint32_t JitterPhaseCount(uint32_t renderWidth, uint32_t outputWidth);

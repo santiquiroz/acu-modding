@@ -458,7 +458,14 @@ void PatchData(ID3D11DeviceContext* self, std::span<float> data, std::atomic<int
         g_masked.fetch_add(1);
         return;
     }
-    ApplyClipJitter(data, kind, *offset);
+    if (kind == CameraBufferKind::Camera608)
+    {
+        ApplyCamera608Jitter(data, *offset, (g_kindMask.load() >> 16) & 0x1F);
+    }
+    else
+    {
+        ApplyClipJitter(data, kind, *offset);
+    }
     TallyPatched(kind);
     viaCounter.fetch_add(1);
 }

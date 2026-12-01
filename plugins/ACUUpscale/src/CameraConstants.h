@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <span>
 #include <vector>
 
@@ -60,4 +61,5 @@ std::vector<AffineScanHit> ScanForwardAffine(
 std::vector<CornerRayHit> ScanCornerRays(
     std::span<const float> data, std::span<const std::array<float, 16>> references);
 void ApplyClipJitter(std::span<float> data, CameraBufferKind kind, ClipOffset offset);
+void ApplyCamera608Jitter(std::span<float> data, ClipOffset offset, uint32_t matrixMask);
 ClipOffset PixelToClipOffset(PixelOffset offset, unsigned width, unsigned height);

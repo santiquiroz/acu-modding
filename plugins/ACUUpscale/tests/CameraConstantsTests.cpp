@@ -2107,6 +2107,80 @@ int TestJitter5200()
     }
     return CheckOutside5200Unchanged(before, data);
 }
+
+int TestMask608Full(const TestScene& scene)
+{
+    std::vector<float> masked = scene.buffer608;
+    std::vector<float> clipped = scene.buffer608;
+    ApplyCamera608Jitter(masked, {0.25f, -0.5f}, 0x1F);
+    ApplyClipJitter(clipped, CameraBufferKind::Camera608, {0.25f, -0.5f});
+    if (masked != clipped)
+    {
+        return Fail("608 mask 1F matches clip");
+    }
+    return 0;
+}
+
+int TestMask608View(const TestScene& scene)
+{
+    std::vector<float> full = scene.buffer608;
+    ApplyCamera608Jitter(full, {0.25f, -0.5f}, 0x1F);
+    std::vector<float> data = scene.buffer608;
+    ApplyCamera608Jitter(data, {0.25f, -0.5f}, 0x02);
+    for (size_t i = 0; i < data.size(); ++i)
+    {
+        const bool inRange = i >= 56 && i < 72;
+        if (inRange && data[i] != full[i])
+        {
+            return Fail("608 mask 02 matches full");
+        }
+        if (!inRange && data[i] != scene.buffer608[i])
+        {
+            return Fail("608 mask 02 keeps others");
+        }
+    }
+    if (data == scene.buffer608)
+    {
+        return Fail("608 mask 02 changes range");
+    }
+    return 0;
+}
+
+int TestMask608InvVp(const TestScene& scene)
+{
+    std::vector<float> full = scene.buffer608;
+    ApplyCamera608Jitter(full, {0.25f, -0.5f}, 0x1F);
+    std::vector<float> data = scene.buffer608;
+    ApplyCamera608Jitter(data, {0.25f, -0.5f}, 0x10);
+    for (size_t i = 0; i < data.size(); ++i)
+    {
+        const bool inRange = i >= 108 && i < 124;
+        if (inRange && data[i] != full[i])
+        {
+            return Fail("608 mask 10 matches full");
+        }
+        if (!inRange && data[i] != scene.buffer608[i])
+        {
+            return Fail("608 mask 10 keeps others");
+        }
+    }
+    if (data == scene.buffer608)
+    {
+        return Fail("608 mask 10 changes range");
+    }
+    return 0;
+}
+
+int TestMask608Empty(const TestScene& scene)
+{
+    std::vector<float> data = scene.buffer608;
+    ApplyCamera608Jitter(data, {0.25f, -0.5f}, 0x00);
+    if (data != scene.buffer608)
+    {
+        return Fail("608 mask 00 unchanged");
+    }
+    return 0;
+}
 }
 
 int main()
@@ -2133,7 +2207,9 @@ int main()
         || TestForwardAffineSingularReference(*scene) || TestCornerRayHits() || TestCornerRayReject()
         || TestCornerRayScaled() || TestClassify128() || TestReject128() || TestJitter128()
         || TestClassify112() || TestReject112() || TestJitter112() || TestClassify7008() || TestReject7008()
-        || TestJitter7008() || TestClassify5200() || TestReject5200() || TestJitter5200())
+        || TestJitter7008() || TestClassify5200() || TestReject5200() || TestJitter5200()
+        || TestMask608Full(*scene) || TestMask608View(*scene) || TestMask608InvVp(*scene)
+        || TestMask608Empty(*scene))
     {
         return 1;
     }

@@ -1080,19 +1080,39 @@ std::vector<CornerRayHit> ScanCornerRays(
     return hits;
 }
 
+void ApplyCamera608Jitter(std::span<float> data, ClipOffset offset, uint32_t matrixMask)
+{
+    if (data.size() < kInverseViewProjection + kMatrixFloats)
+    {
+        return;
+    }
+    if ((matrixMask & 0x01u) != 0)
+    {
+        JitterDirect(data, kProjection, offset);
+    }
+    if ((matrixMask & 0x02u) != 0)
+    {
+        JitterDirect(data, kViewProjection, offset);
+    }
+    if ((matrixMask & 0x04u) != 0)
+    {
+        JitterDirect(data, kRelativeViewProjection, offset);
+    }
+    if ((matrixMask & 0x08u) != 0)
+    {
+        JitterInverse(data, kInverseProjection, offset);
+    }
+    if ((matrixMask & 0x10u) != 0)
+    {
+        JitterInverse(data, kInverseViewProjection, offset);
+    }
+}
+
 void ApplyClipJitter(std::span<float> data, CameraBufferKind kind, ClipOffset offset)
 {
     if (kind == CameraBufferKind::Camera608)
     {
-        if (data.size() < kInverseViewProjection + kMatrixFloats)
-        {
-            return;
-        }
-        JitterDirect(data, kProjection, offset);
-        JitterDirect(data, kViewProjection, offset);
-        JitterDirect(data, kRelativeViewProjection, offset);
-        JitterInverse(data, kInverseProjection, offset);
-        JitterInverse(data, kInverseViewProjection, offset);
+        ApplyCamera608Jitter(data, offset, 0x1F);
         return;
     }
     if (kind == CameraBufferKind::Camera608Alt)

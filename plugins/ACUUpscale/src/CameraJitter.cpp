@@ -92,6 +92,10 @@ std::optional<PixelOffset> g_fileSpec;
 uint32_t g_kindMask = 0xFFFFFFFF;
 std::atomic<bool> g_halton{false};
 std::atomic<bool> g_multipleTargetsOnly{false};
+// Camera uploads often happen while the previous pass's target is still bound, so filtering by target left one
+// main-camera upload per frame unjittered and broke the deferred lighting under any offset.
+std::atomic<bool> g_anyTarget{true};
+bool g_anyTargetLogged = true;
 std::atomic<bool> g_fileConstantBuffer{false};  // "cb" token in ACUUpscale-jitter.txt
 std::atomic<bool> g_fsrConstantBuffer{false};   // FSR "jitter" option
 uint32_t g_haltonFrame = 0;
@@ -424,6 +428,17 @@ void ApplyKindMask(uint32_t mask)
     Log(line.str());
 }
 
+void ApplyAnyTarget(bool enabled)
+{
+    g_anyTarget.store(enabled);
+    if (enabled == g_anyTargetLogged)
+    {
+        return;
+    }
+    g_anyTargetLogged = enabled;
+    Log(enabled ? "jitter target filter: off (every camera upload)" : "jitter target filter: render-scale targets only");
+}
+
 std::optional<PixelOffset> ReadSpecFile()
 {
     std::ifstream file(AbsolutePathInThisDLLDirectory("ACUUpscale-jitter.txt"));
@@ -431,6 +446,7 @@ std::optional<PixelOffset> ReadSpecFile()
     {
         g_fileConstantBuffer.store(false);
         ApplyKindMask(0xFFFFFFFF);
+        ApplyAnyTarget(true);
         return std::nullopt;
     }
     std::stringstream content;
@@ -438,6 +454,12 @@ std::optional<PixelOffset> ReadSpecFile()
     std::string text = content.str();
     const uint32_t kindMask = ExtractKindMask(text);
     ApplyKindMask(kindMask);
+    const size_t sceneTarget = text.find("scenetarget");
+    ApplyAnyTarget(sceneTarget == std::string::npos);
+    if (sceneTarget != std::string::npos)
+    {
+        text.erase(sceneTarget, 11);
+    }
     const size_t multipleTargets = text.find("mrt");
     g_multipleTargetsOnly.store(multipleTargets != std::string::npos);
     if (multipleTargets != std::string::npos)
@@ -548,6 +570,22 @@ std::optional<PixelOffset> NextSpec()
     return g_halton.load() ? std::optional<PixelOffset>(HaltonJitter(g_haltonFrame++, HaltonPhaseCount())) : g_fileSpec;
 }
 
+bool AcceptCameraTarget(const std::string& label, bool renderSize)
+{
+    if (renderSize)
+    {
+        ++g_shared.jitteredTargets[label];
+        return true;
+    }
+    if (g_anyTarget.load())
+    {
+        ++g_shared.jitteredTargets[label + "*"];
+        return true;
+    }
+    ++g_shared.skippedTargets[label];
+    return false;
+}
+
 std::optional<ClipOffset> OffsetForCameraUpload(ID3D11DeviceContext* context)
 {
     std::lock_guard lock(g_shared.mutex);
@@ -561,12 +599,11 @@ std::optional<ClipOffset> OffsetForCameraUpload(ID3D11DeviceContext* context)
         return std::nullopt;
     }
     std::string targetLabel;
-    if (!IsRenderSizeTarget(context, g_shared.jitter.renderWidth, g_shared.jitter.renderHeight, targetLabel))
+    const bool renderSize = IsRenderSizeTarget(context, g_shared.jitter.renderWidth, g_shared.jitter.renderHeight, targetLabel);
+    if (!AcceptCameraTarget(targetLabel, renderSize))
     {
-        ++g_shared.skippedTargets[targetLabel];
         return std::nullopt;
     }
-    ++g_shared.jitteredTargets[targetLabel];
     const PixelOffset jitter{g_shared.jitter.x, g_shared.jitter.y};
     if (context == g_immediate)
     {

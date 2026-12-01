@@ -966,6 +966,161 @@ int TestInverseOverflow(const TestScene& scene)
     }
     return 0;
 }
+
+Matrix16 TestAffineLight()
+{
+    Matrix16 light{};
+    light.m[0] = 0.01f;
+    light.m[3] = 3.0f;
+    light.m[5] = 0.02f;
+    light.m[7] = -1.0f;
+    light.m[10] = 0.005f;
+    light.m[11] = 0.5f;
+    light.m[15] = 1.0f;
+    return light;
+}
+
+int TestAffineHit(const TestScene& scene)
+{
+    const std::optional<Matrix16> inverse = InvertTestMatrix(scene.viewProjection);
+    if (!inverse)
+    {
+        return Fail("affine helper inverts VP");
+    }
+    const Matrix16 combined = MultiplyRows(TestAffineLight(), *inverse);
+    std::vector<float> data(64, 0.0f);
+    StoreRows(data, 20, combined);
+    std::array<std::array<float, 16>, 1> references{ToFloatArray(scene.viewProjection)};
+    const std::vector<AffineScanHit> hits = ScanScreenToAffine(data, references);
+    if (hits.size() != 1)
+    {
+        return Fail("affine scan finds one hit");
+    }
+    const AffineScanHit& hit = hits[0];
+    if (hit.offset != 20 || hit.transposed || hit.reference != 0)
+    {
+        return Fail("affine hit fields");
+    }
+    return 0;
+}
+
+int TestAffineHitTransposed(const TestScene& scene)
+{
+    const std::optional<Matrix16> inverse = InvertTestMatrix(scene.viewProjection);
+    if (!inverse)
+    {
+        return Fail("affine helper inverts VP");
+    }
+    const Matrix16 combined = MultiplyRows(TestAffineLight(), *inverse);
+    std::vector<float> data(64, 0.0f);
+    StoreRows(data, 20, Transposed(combined));
+    std::array<std::array<float, 16>, 1> references{ToFloatArray(scene.viewProjection)};
+    const std::vector<AffineScanHit> hits = ScanScreenToAffine(data, references);
+    if (hits.size() != 1)
+    {
+        return Fail("affine scan finds transposed hit");
+    }
+    const AffineScanHit& hit = hits[0];
+    if (hit.offset != 20 || !hit.transposed || hit.reference != 0)
+    {
+        return Fail("affine transposed hit fields");
+    }
+    return 0;
+}
+
+int TestAffineInverseReject(const TestScene& scene)
+{
+    const std::optional<Matrix16> inverse = InvertTestMatrix(scene.viewProjection);
+    if (!inverse)
+    {
+        return Fail("affine helper inverts VP");
+    }
+    std::vector<float> data(64, 0.0f);
+    StoreRows(data, 20, *inverse);
+    std::array<std::array<float, 16>, 1> references{ToFloatArray(scene.viewProjection)};
+    if (!ScanScreenToAffine(data, references).empty())
+    {
+        return Fail("affine rejects exact inverse");
+    }
+    return 0;
+}
+
+int TestAffineSelfReject(const TestScene& scene)
+{
+    std::vector<float> data(64, 0.0f);
+    StoreRows(data, 20, scene.viewProjection);
+    std::array<std::array<float, 16>, 1> references{ToFloatArray(scene.viewProjection)};
+    if (!ScanScreenToAffine(data, references).empty())
+    {
+        return Fail("VP itself is no affine hit");
+    }
+    return 0;
+}
+
+int TestAffineZeroReject(const TestScene& scene)
+{
+    std::vector<float> data(64, 0.0f);
+    std::array<std::array<float, 16>, 1> references{ToFloatArray(scene.viewProjection)};
+    if (!ScanScreenToAffine(data, references).empty())
+    {
+        return Fail("affine rejects zeros");
+    }
+    return 0;
+}
+
+int TestAffineNaN(const TestScene& scene)
+{
+    const std::optional<Matrix16> inverse = InvertTestMatrix(scene.viewProjection);
+    if (!inverse)
+    {
+        return Fail("affine helper inverts VP");
+    }
+    const Matrix16 combined = MultiplyRows(TestAffineLight(), *inverse);
+    std::vector<float> data(64, 0.0f);
+    StoreRows(data, 20, combined);
+    data[25] = std::numeric_limits<float>::quiet_NaN();
+    std::array<std::array<float, 16>, 1> references{ToFloatArray(scene.viewProjection)};
+    for (const AffineScanHit& hit : ScanScreenToAffine(data, references))
+    {
+        if (hit.offset == 20)
+        {
+            return Fail("affine skips NaN window");
+        }
+    }
+    return 0;
+}
+
+int TestAffineRandomReject(const TestScene& scene)
+{
+    std::vector<float> data(64, 0.0f);
+    for (size_t i = 0; i < 16; ++i)
+    {
+        data[20 + i] = static_cast<float>(1 + i);
+    }
+    std::array<std::array<float, 16>, 1> references{ToFloatArray(scene.viewProjection)};
+    if (!ScanScreenToAffine(data, references).empty())
+    {
+        return Fail("affine rejects random window");
+    }
+    return 0;
+}
+
+int TestAffineSparseReject(const TestScene& scene)
+{
+    Matrix16 sparse{};
+    sparse.m[3] = 1.0f;
+    sparse.m[4] = 1.0f;
+    sparse.m[9] = 1.0f;
+    sparse.m[14] = 1.0f;
+    std::vector<float> data(64, 0.0f);
+    StoreRows(data, 20, sparse);
+    std::array<std::array<float, 16>, 1> references{ToFloatArray(scene.viewProjection)};
+    if (!ScanScreenToAffine(data, references).empty())
+    {
+        return Fail("affine rejects sparse window");
+    }
+    return 0;
+}
 }
 
 int main()
@@ -981,7 +1136,9 @@ int main()
         || TestInverseHitTransposed(*scene) || TestInverseScaled(*scene) || TestInverseSelfReject(*scene)
         || TestInverseReferenceSelect(*scene) || TestInverseNaN(*scene) || TestInverseEmptyReferences(*scene)
         || TestClassify496() || TestReject496() || TestJitter496() || TestClassify4912() || TestReject4912()
-        || TestJitter4912() || TestInverseOverflow(*scene))
+        || TestJitter4912() || TestInverseOverflow(*scene) || TestAffineHit(*scene) || TestAffineHitTransposed(*scene)
+        || TestAffineInverseReject(*scene) || TestAffineSelfReject(*scene) || TestAffineZeroReject(*scene)
+        || TestAffineNaN(*scene) || TestAffineRandomReject(*scene) || TestAffineSparseReject(*scene))
     {
         return 1;
     }

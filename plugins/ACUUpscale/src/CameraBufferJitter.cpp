@@ -121,6 +121,24 @@ struct InverseScanHitEntry
     std::array<float, kScanMatrixFloats> matrix{};
 };
 
+struct AffineScanKey
+{
+    UINT bytes;
+    bool cb;
+    size_t offset;
+    bool transposed;
+    size_t reference;
+    bool patched;
+    auto operator<=>(const AffineScanKey&) const = default;
+};
+
+struct AffineScanHitEntry
+{
+    uint64_t count = 0;
+    std::array<float, kScanMatrixFloats> matrix{};
+    std::array<float, kScanMatrixFloats> q{};
+};
+
 struct ScanReferences
 {
     std::array<std::array<float, kScanMatrixFloats>, kScanReferenceCount> matrices{};
@@ -132,6 +150,7 @@ struct ScanTallies
     std::map<UINT, uint64_t> uploads;
     std::map<ScanKey, ScanHitEntry> hits;
     std::map<InverseScanKey, InverseScanHitEntry> inverseHits;
+    std::map<AffineScanKey, AffineScanHitEntry> affineHits;
     std::map<UINT, uint64_t> boxed;
     std::vector<std::array<float, kFloats208>> unmatched208;
 };
@@ -449,6 +468,82 @@ void TallyInverseUpload(UINT bytes, bool constant, std::span<const float> data, 
     }
 }
 
+void TransposeAffineWindow(const float* window, float* oriented)
+{
+    for (size_t row = 0; row < 4; ++row)
+    {
+        for (size_t column = 0; column < 4; ++column)
+        {
+            oriented[row * 4 + column] = window[column * 4 + row];
+        }
+    }
+}
+
+void MultiplyAffineWindow(const float* window, const float* reference, float* product)
+{
+    for (size_t row = 0; row < 4; ++row)
+    {
+        for (size_t column = 0; column < 4; ++column)
+        {
+            double sum = 0.0;
+            for (size_t k = 0; k < 4; ++k)
+            {
+                sum += static_cast<double>(window[row * 4 + k]) * reference[k * 4 + column];
+            }
+            product[row * 4 + column] = static_cast<float>(sum);
+        }
+    }
+}
+
+void AffineProductForHit(
+    std::span<const float> data, const AffineScanHit& hit, const float* reference, float* product)
+{
+    const float* window = data.data() + hit.offset;
+    if (!hit.transposed)
+    {
+        MultiplyAffineWindow(window, reference, product);
+        return;
+    }
+    std::array<float, kScanMatrixFloats> oriented{};
+    TransposeAffineWindow(window, oriented.data());
+    MultiplyAffineWindow(oriented.data(), reference, product);
+}
+
+void TallyAffineHit(UINT bytes, bool constant, std::span<const float> data, const AffineScanHit& hit,
+    const float* reference, size_t slot, bool patched)
+{
+    const AffineScanKey key{bytes, constant, hit.offset, hit.transposed, slot, patched};
+    const auto found = g_scanTallies.affineHits.find(key);
+    if (found != g_scanTallies.affineHits.end())
+    {
+        ++found->second.count;
+        return;
+    }
+    AffineScanHitEntry entry{};
+    entry.count = 1;
+    std::copy_n(data.data() + hit.offset, kScanMatrixFloats, entry.matrix.data());
+    AffineProductForHit(data, hit, reference, entry.q.data());
+    g_scanTallies.affineHits.emplace(key, entry);
+}
+
+void TallyAffineUpload(UINT bytes, bool constant, std::span<const float> data, bool patched)
+{
+    if (patched)
+    {
+        return;
+    }
+    const InverseScanReferences references = CurrentScanReferences();
+    if (references.matrices.empty())
+    {
+        return;
+    }
+    for (const AffineScanHit& hit : ScanScreenToAffine(data, references.matrices))
+    {
+        TallyAffineHit(bytes, constant, data, hit, references.matrices[hit.reference].data(),
+            references.slots[hit.reference], patched);
+    }
+}
+
 void TallyBoxedUpdate(UINT bytes)
 {
     ++g_scanTallies.boxed[bytes];
@@ -463,6 +558,7 @@ void TallyUpload(UINT bytes, bool constant, std::span<const float> data, const s
         TallyHit(bytes, constant, data, hit, patched);
     }
     TallyInverseUpload(bytes, constant, data, patched);
+    TallyAffineUpload(bytes, constant, data, patched);
     TallyUnmatched208(bytes, data, patched);
 }
 
@@ -530,6 +626,7 @@ void ScanUntrackedUpdate(ID3D11Resource* resource, const D3D11_BOX* box, const v
 using SizeCount = std::pair<UINT, uint64_t>;
 using HitCount = std::pair<ScanKey, ScanHitEntry>;
 using InverseHitCount = std::pair<InverseScanKey, InverseScanHitEntry>;
+using AffineHitCount = std::pair<AffineScanKey, AffineScanHitEntry>;
 
 bool SizeOrder(const SizeCount& a, const SizeCount& b)
 {
@@ -584,6 +681,26 @@ std::vector<InverseHitCount> TopInverseHits(const std::map<InverseScanKey, Inver
 {
     std::vector<InverseHitCount> sorted(hits.begin(), hits.end());
     std::sort(sorted.begin(), sorted.end(), InverseHitOrder);
+    if (sorted.size() > kScanTopHits)
+    {
+        sorted.resize(kScanTopHits);
+    }
+    return sorted;
+}
+
+bool AffineHitOrder(const AffineHitCount& a, const AffineHitCount& b)
+{
+    if (a.second.count != b.second.count)
+    {
+        return a.second.count > b.second.count;
+    }
+    return a.first < b.first;
+}
+
+std::vector<AffineHitCount> TopAffineHits(const std::map<AffineScanKey, AffineScanHitEntry>& hits)
+{
+    std::vector<AffineHitCount> sorted(hits.begin(), hits.end());
+    std::sort(sorted.begin(), sorted.end(), AffineHitOrder);
     if (sorted.size() > kScanTopHits)
     {
         sorted.resize(kScanTopHits);
@@ -666,6 +783,32 @@ void LogInverseScanHits(const ScanTallies& tallies)
     }
 }
 
+std::string FormatAffineScanHit(const AffineScanKey& key, const AffineScanHitEntry& entry)
+{
+    std::string line = "cbscan aff bytes=" + std::to_string(key.bytes) + " cb=" + (key.cb ? "1" : "0") + " off="
+        + std::to_string(key.offset) + " T=" + (key.transposed ? "1" : "0") + " ref="
+        + InverseReferenceName(key.reference) + " patched=" + (key.patched ? "1" : "0") + " count="
+        + std::to_string(entry.count) + " m=";
+    for (size_t i = 0; i < entry.matrix.size(); ++i)
+    {
+        line += (i == 0 ? "" : " ") + std::to_string(entry.matrix[i]);
+    }
+    line += " q=";
+    for (size_t i = 0; i < entry.q.size(); ++i)
+    {
+        line += (i == 0 ? "" : " ") + std::to_string(entry.q[i]);
+    }
+    return line;
+}
+
+void LogAffineScanHits(const ScanTallies& tallies)
+{
+    for (const auto& [key, entry] : TopAffineHits(tallies.affineHits))
+    {
+        Log(FormatAffineScanHit(key, entry));
+    }
+}
+
 void LogScanBoxed(const ScanTallies& tallies)
 {
     if (tallies.boxed.empty())
@@ -698,6 +841,7 @@ void LogScanReport(const ScanTallies& tallies)
     Log(FormatScanSummary(tallies));
     LogScanHits(tallies);
     LogInverseScanHits(tallies);
+    LogAffineScanHits(tallies);
     LogScanBoxed(tallies);
     LogScanUnmatched208(tallies);
 }
@@ -709,6 +853,7 @@ ScanTallies TakeScanTallies()
     tallies.uploads.swap(g_scanTallies.uploads);
     tallies.hits.swap(g_scanTallies.hits);
     tallies.inverseHits.swap(g_scanTallies.inverseHits);
+    tallies.affineHits.swap(g_scanTallies.affineHits);
     tallies.boxed.swap(g_scanTallies.boxed);
     tallies.unmatched208.swap(g_scanTallies.unmatched208);
     return tallies;

@@ -375,6 +375,131 @@ void ScanInverseWindow(std::vector<InverseScanHit>& hits, std::span<const float>
     ScanInverseOrientation(hits, transposed.data(), offset, true, references);
 }
 
+double UpperLeftMax(const float* product)
+{
+    double lin = 0.0;
+    for (size_t row = 0; row < 3; ++row)
+    {
+        for (size_t column = 0; column < 3; ++column)
+        {
+            const double magnitude = std::fabs(static_cast<double>(product[row * 4 + column]));
+            if (magnitude > lin)
+            {
+                lin = magnitude;
+            }
+        }
+    }
+    return lin;
+}
+
+double AffineDeterminant(const float* product)
+{
+    const double a00 = static_cast<double>(product[0]);
+    const double a01 = static_cast<double>(product[1]);
+    const double a02 = static_cast<double>(product[2]);
+    const double a10 = static_cast<double>(product[4]);
+    const double a11 = static_cast<double>(product[5]);
+    const double a12 = static_cast<double>(product[6]);
+    const double a20 = static_cast<double>(product[8]);
+    const double a21 = static_cast<double>(product[9]);
+    const double a22 = static_cast<double>(product[10]);
+    return a00 * (a11 * a22 - a12 * a21) - a01 * (a10 * a22 - a12 * a20) + a02 * (a10 * a21 - a11 * a20);
+}
+
+bool HasAffineLastRow(const float* product, double lin, double big)
+{
+    const double rowThreshold = 1e-3 * lin;
+    const double cornerThreshold = 1e-6 * big;
+    return std::fabs(product[12]) <= rowThreshold && std::fabs(product[13]) <= rowThreshold
+        && std::fabs(product[14]) <= rowThreshold && std::fabs(product[15]) >= cornerThreshold;
+}
+
+bool HasAffineUpper(const float* product, double lin, double big)
+{
+    if (!(lin >= 1e-6 * big))
+    {
+        return false;
+    }
+    const double determinant = AffineDeterminant(product);
+    return std::fabs(determinant) >= 1e-4 * lin * lin * lin;
+}
+
+bool IsAffineShape(const float* product, double big)
+{
+    const double lin = UpperLeftMax(product);
+    return HasAffineUpper(product, lin, big) && HasAffineLastRow(product, lin, big);
+}
+
+bool IsInverseProduct(const float* product)
+{
+    const float scale = TraceScale(product);
+    return std::isfinite(scale) && std::fabs(scale) > 1e-6f && IsScaledIdentity(product, scale);
+}
+
+bool IsDenseWindow(const float* window)
+{
+    const double threshold = 1e-6 * MaxAbsEntry(window);
+    size_t dense = 0;
+    for (size_t i = 0; i < kMatrixFloats; ++i)
+    {
+        if (std::fabs(static_cast<double>(window[i])) > threshold)
+        {
+            ++dense;
+        }
+    }
+    return dense >= 10;
+}
+
+bool IsScreenToAffineOfReference(const float* window, const float* reference)
+{
+    if (!IsDenseWindow(window))
+    {
+        return false;
+    }
+    std::array<float, kMatrixFloats> product{};
+    MultiplyWindow(window, reference, product.data());
+    if (!IsFiniteWindow(product.data()))
+    {
+        return false;
+    }
+    const double big = MaxAbsEntry(product.data());
+    if (!(big > 1e-6))
+    {
+        return false;
+    }
+    if (!IsAffineShape(product.data(), big))
+    {
+        return false;
+    }
+    return !IsInverseProduct(product.data());
+}
+
+void ScanAffineOrientation(std::vector<AffineScanHit>& hits, const float* window, size_t offset, bool transposed,
+    std::span<const std::array<float, 16>> references)
+{
+    for (size_t k = 0; k < references.size(); ++k)
+    {
+        if (IsScreenToAffineOfReference(window, references[k].data()))
+        {
+            hits.push_back({offset, transposed, k});
+        }
+    }
+}
+
+void ScanAffineWindow(std::vector<AffineScanHit>& hits, std::span<const float> data, size_t offset,
+    std::span<const std::array<float, 16>> references)
+{
+    const float* rows = data.data() + offset;
+    if (!IsFiniteWindow(rows))
+    {
+        return;
+    }
+    ScanAffineOrientation(hits, rows, offset, false, references);
+    std::array<float, kMatrixFloats> transposed{};
+    TransposeWindow(rows, transposed.data());
+    ScanAffineOrientation(hits, transposed.data(), offset, true, references);
+}
+
 void ScanWindow(std::vector<CameraScanHit>& hits, std::span<const float> data, size_t offset, float p00, float p11)
 {
     const float* rows = data.data() + offset;
@@ -450,6 +575,17 @@ std::vector<InverseScanHit> ScanInverseOf(
     for (size_t offset = 0; offset + kMatrixFloats <= data.size(); offset += 4)
     {
         ScanInverseWindow(hits, data, offset, references);
+    }
+    return hits;
+}
+
+std::vector<AffineScanHit> ScanScreenToAffine(
+    std::span<const float> data, std::span<const std::array<float, 16>> references)
+{
+    std::vector<AffineScanHit> hits;
+    for (size_t offset = 0; offset + kMatrixFloats <= data.size(); offset += 4)
+    {
+        ScanAffineWindow(hits, data, offset, references);
     }
     return hits;
 }

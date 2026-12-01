@@ -33,9 +33,18 @@ struct InverseScanHit
     float scale;
 };
 
+struct AffineScanHit
+{
+    size_t offset;
+    bool transposed;
+    size_t reference;
+};
+
 CameraBufferKind ClassifyCameraBuffer(std::span<const float> data, float p00, float p11);
 std::vector<CameraScanHit> ScanCameraLike(std::span<const float> data, float p00, float p11);
 std::vector<InverseScanHit> ScanInverseOf(
+    std::span<const float> data, std::span<const std::array<float, 16>> references);
+std::vector<AffineScanHit> ScanScreenToAffine(
     std::span<const float> data, std::span<const std::array<float, 16>> references);
 void ApplyClipJitter(std::span<float> data, CameraBufferKind kind, ClipOffset offset);
 ClipOffset PixelToClipOffset(PixelOffset offset, unsigned width, unsigned height);

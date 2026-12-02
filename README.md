@@ -2,6 +2,8 @@
 
 Mods para Assassin's Creed Unity (Ubisoft Connect, 1.5.0) en este PC: más realismo, más dificultad y gráficos que funcionan en cualquier GPU.
 
+*English: Assassin's Creed Unity (DX11) mods and research. ACUUpscale, an ACUFixes plugin, adds FSR 4.1 temporal upscaling with camera jitter injected through the camera constant buffers, FidelityFX frame generation, and a DLSS-NR neural filter that runs on AMD RDNA3 through Vulkan before the upscale. ACUHardcore adds difficulty tweaks and fixes the AMD start-up crash and borderless window. This README is in Spanish; `docs/` holds the plans, implementation contracts and measurements. Source only: build instructions below; no binaries and no network weights are distributed (see Licencias).*
+
 ## Qué hay instalado en la carpeta del juego
 
 `C:\Program Files (x86)\Ubisoft\Ubisoft Game Launcher\games\Assassin's Creed Unity\`. Todo son archivos añadidos; no se reemplazó ningún original.
@@ -105,6 +107,8 @@ El menú escribe `ACUFixes\plugins\ACUUpscale-fsr.txt` (`on sharp=0.5`; sin arch
 
 Frame generation (`framegen`, mejor con `hudless`): el plugin presenta cada cuadro desde un swapchain D3D12 propio en una ventana hija del juego (`present12`) y ese swapchain es el de frame generation de FidelityFX, alimentado con el depth, los vectores y la escena sin UI de FSR. Medido a 1440p: el juego baja de ~47 a ~40 fps y se presentan ~80 por segundo (el monitor del juego va a 75 Hz). Requiere FSR activo. Alternativa sin el plugin: AFMF 2 del driver (Adrenalin → Juegos → ACU).
 
+Cortes de cámara: si la cámara avanza más de 1.5 m o gira más de 25° de un cuadro al siguiente (cortes de cinemática, teleports, reapariciones), el plugin reinicia el historial de FSR, del filtro neural y del frame generation en ese mismo cuadro y lo anota en el log (`upscale: camera cut <m> m, <grados> deg`). Sin eso quedaba fantasma del plano anterior y un cuadro interpolado que mezclaba los dos.
+
 | Mismo tejado, 1440p | FPS del juego | Presentados |
 |---|---|---|
 | FSR off | ~69 | ~69 |
@@ -112,7 +116,7 @@ Frame generation (`framegen`, mejor con `hudless`): el plugin presenta cada cuad
 | FSR on + `present12` | ~47 | igual |
 | FSR on + `framegen hudless` | ~40 | ~80 |
 
-Resolución interna (escalado real): en `GFXSettings.ACU.xml` poner `<RESOLUTION Width="1760" Height="990"` (un modo de la lista) y en `ACU.ini` `DisplayWidth=1760`, `DisplayHeight=990`, `WindowMode=1`, `Stretching=1`, con el juego cerrado (`tools/acu-upscale-test.ps1 -Resolution 1760x990 -WindowMode 1 -Stretching 1` lo hace). Con FSR activo el plugin escala 1760x990 → 2560x1440 y compone la UI del juego encima. Medido: FSR on ~61 fps; con `framegen hudless` ~47 de juego y ~94 presentados. Sin FSR ese modo se ve mal (el motor lo dibuja en una franja central); volver a `WindowMode=0` y 2560x1440. El mouse en los menús del juego queda corrido; teclado y mando sirven.
+Resolución interna (escalado real): en `GFXSettings.ACU.xml` poner `<RESOLUTION Width="1760" Height="990"` (un modo de la lista) y en `ACU.ini` `DisplayWidth=1760`, `DisplayHeight=990`, `WindowMode=1`, `Stretching=1`, con el juego cerrado (`tools/acu-upscale-test.ps1 -Resolution 1760x990 -WindowMode 1 -Stretching 1` lo hace). Con FSR activo el plugin escala 1760x990 → 2560x1440 y compone la UI del juego encima. Medido: FSR on ~61 fps; con `framegen hudless` ~47 de juego y ~94 presentados. El motor estira su cuadro a una franja central del back buffer (bug 48:9 del modo sin bordes con tres monitores, viewport `853,0 853x1440`); `src/StripViewport.cpp` cambia ese viewport por el back buffer entero, así el menú, las pantallas de carga, los videos Bink de las cinemáticas y el modo sin FSR llenan la pantalla (log: `strip viewport: widened`). El mouse en los menús del juego queda corrido; teclado y mando sirven.
 
 **Filtro neural (`nr`)**: la red DLSS-NR (modelo 310.8, port RDNA3 de mauri870/DLSSNR-RDNA3 sobre Vulkan) corre dentro de ACUUpscale ANTES de FSR y del frame generation, sobre la escena a resolución interna. Uso personal: los pesos no se redistribuyen.
 
@@ -120,7 +124,9 @@ La red corre siempre a 960x540 (en este driver el runtime da basura a 1280x720 y
 
 Asíncrona: la red corre como job en una cola de cómputo aparte; cada cuadro solo acumula movimiento, toma una foto cuando lanza un job y aplica el último resultado listo reproyectado. El resultado tiene ~2 cuadros de latencia. `nr_reuse=N` (N ≥ 2) lanza como mucho un job cada N cuadros; 0/1 lanza apenas termina el anterior (en la práctica cada 2). `nr_int=<0..2>` escala la fuerza (1 por defecto). `nr_jit=<x>` compensa el jitter al reutilizar el editado de la red (1 por defecto; 0 apagado, -1 invertido; knob de medición).
 
-Opciones en `ACUUpscale-fsr.txt`: `nr`, `nr_reuse=N`, `nr_int=X`, `nr_jit=X`, `nr_small` (la red pequeña con nuestros pesos destilados en `%LOCALAPPDATA%\acu-modding\nr\inst\dlssnr-amd\dlssnr-small.bin`; sin el archivo el runtime usa la red original y lo dice en el log); el menú (Insert) tiene la casilla y los sliders. Lo instalado por defecto: interna 1760x990 (`WindowMode=1`, `Stretching=1`) y `on jitter framegen hudless nr nr_reuse=3`.
+Rechazo de historial (`nr_rej=<0..4>`, 1 por defecto, 0 apagado): el editado llega 2-4 cuadros tarde y se mueve solo con el movimiento de la cámara (ACU no da vectores por objeto), así que en lo que se mueve solo (Arno, multitudes, ropa) caía donde estaba antes y dejaba fantasma. Ahora cada píxel aplica el editado solo si el color del que salió todavía está en la vecindad 3x3 del cuadro actual (prueba tipo TAA, `apply_delta.comp`); valores más altos toleran más diferencia. En una imagen quieta no cambia nada (arnés: misma salida dentro del ruido).
+
+Opciones en `ACUUpscale-fsr.txt`: `nr`, `nr_reuse=N`, `nr_int=X`, `nr_jit=X`, `nr_rej=X`, `nr_small` (la red pequeña con nuestros pesos destilados en `%LOCALAPPDATA%\acu-modding\nr\inst\dlssnr-amd\dlssnr-small.bin`; sin el archivo el runtime usa la red original y lo dice en el log); el menú (Insert) tiene la casilla y los sliders. Lo instalado por defecto: interna 1760x990 (`WindowMode=1`, `Stretching=1`) y `on jitter framegen hudless nr nr_reuse=3`.
 
 Medido 2026-11-30 (RX 7800 XT, salida 2560x1440, fps de juego; con frame generation se presenta el doble):
 
@@ -140,7 +146,7 @@ Build/instalación: `tools/nr/build_nr_bridge.py [--test]` (aplica `tools/nr/nrv
 ## Configuración fuera de la carpeta del juego
 
 - `Documents\Assassin's Creed Unity\ACU.ini`: resolución interna 1760x990 con `WindowMode=1` y `Stretching=1` (ACUUpscale saca 2560x1440; ver Plugin ACUUpscale), `MonitorDesc=\\.\DISPLAY2` (el Sceptre; Windows renumeró los monitores y `DISPLAY1` pasó a ser el 4K de abajo). Originales en `backups\ACU.ini.*`.
-  - `WindowMode`: 0 = ventana, 1 = sin bordes, 2 = pantalla completa. **No usar 1**: con tres monitores el juego dibuja todo como si la pantalla fuera de 48:9 (tercio central aplastado) aunque el swapchain sea 2560x1440. Usar 0 (ventana): ACUHardcore le quita el borde y la ajusta al monitor (`src/BorderlessWindow.cpp`), o 2. El menú del juego guarda el modo en ambos archivos al salir.
+  - `WindowMode`: 0 = ventana, 1 = sin bordes, 2 = pantalla completa. Con 1 y tres monitores el juego dibuja todo como si la pantalla fuera de 48:9 (tercio central aplastado) aunque el swapchain sea 2560x1440; ACUUpscale lo corrige (`StripViewport`), y es el modo que necesita la resolución interna. Sin ACUUpscale usar 0 (ventana: ACUHardcore le quita el borde y la ajusta al monitor, `src/BorderlessWindow.cpp`) o 2. El menú del juego guarda el modo en ambos archivos al salir.
   - `MonitorDesc` decide de qué monitor salen las resoluciones del menú (con `DISPLAY1` ofrecía 3840x2160 a 23 Hz), pero el juego siempre abre en el monitor principal. Al salir reescribe `RefreshRate=60`.
   - En ventana siguen dibujando Wallpaper Engine y DesktopMate (en pantalla completa se pausan) y Ollama compite por la GPU: con todo eso abierto el menú daba 7-11 fps; sin Ollama, 45.
   - VSync en ventana con el Sceptre a 75 Hz deja el juego en ~34-38 fps (FIFO: cuadro que no llega a 13.3 ms espera al siguiente refresco). Con `VSync=0` en `ACU.ini` y `VSYNC` false en `GFXSettings.ACU.xml`: 44 fps en el tejado (GPU de ACU al 69 %, el resto lo limita la CPU). `dxgi.tearFree = True` en `dxvk.conf` pide modo mailbox, pero el driver de AMD solo da `IMMEDIATE`: puede haber cortes de imagen (tearing). Respaldos `backups\*.pre-vsync`.
@@ -203,4 +209,11 @@ Todo con `pwsh` (PowerShell 7). Las capturas usan Windows.Graphics.Capture (venv
 
 ## Licencias
 
-ACUFixes no publica licencia: el plugin enlaza su CommonLibACU y es solo para uso personal hasta tener permiso del autor. Shaders: cada repo con su licencia (NiceGuy CC0, iMMERSE y ZenteonFX según sus repos). `Clarity.fx` viene de BlueSkyDefender/AstrayFX, que no publica licencia: uso personal.
+- Código propio (plugins, puente NR, herramientas, documentación e investigación): MIT, ver [LICENSE](LICENSE).
+- `third_party/fidelityfx-sdk-2.3.0`: AMD FidelityFX SDK, MIT (su `LICENSE.txt` va al lado).
+- DLSSNR-RDNA3 (mochizuki0323) y dlssnr-pytorch (Mauri de Souza Meneguzzo): MIT. No van en el repo: `tools/nr` los clona y les aplica `tools/nr/*.patch`.
+- ACUFixes (NameTaken3125) no publica licencia. No va en el repo (`src/ACUFixes/` se clona aparte); el código de acá solo incluye sus headers. Los plugins compilados enlazan su CommonLibACU, por eso no se publican binarios hasta tener permiso del autor.
+- Pesos de la red neural: ni en el repo ni distribuidos; cada quien usa su propio archivo (`tools/nr/install_nr.py --weights`). Lo mismo los pesos destilados de `nr_small`, que salen de esa red.
+- Shaders de ReShade: solo van los presets; cada shader con su licencia (NiceGuy CC0, iMMERSE y ZenteonFX según sus repos; `Clarity.fx` de BlueSkyDefender/AstrayFX no publica licencia).
+
+Proyecto independiente, sin relación con Ubisoft, NVIDIA ni AMD. Assassin's Creed es marca de Ubisoft; DLSS, de NVIDIA; FidelityFX y FSR, de AMD.

@@ -31,6 +31,9 @@ ReShade apagado contra el preset ACU-Fotorrealista.
 ![Filtro neural con la red original contra la red destilada](docs/images/nr-original-vs-destilada.jpg)
 Filtro neural con la red original contra la red destilada (`nr_small`).
 
+![Filtro neural caminando entre la multitud, sin rechazo de historial contra con rechazo](docs/images/nr-fantasma-rechazo.jpg)
+Caminando entre la multitud con `nr_int=2` (la edición llega más vieja y el efecto se nota más): sin rechazo de historial quedan copias semitransparentes de Arno y de la gente; con `nr_rej=1` desaparecen.
+
 ## Cómo funciona
 
 ```mermaid
@@ -127,12 +130,12 @@ Hecho:
 - [x] Red destilada `nr_small`.
 - [x] Reinicio en cortes de cámara.
 - [x] Menú y videos a pantalla completa en modo sin bordes.
-- [x] Rechazo de historial del filtro neural.
+- [x] Rechazo de historial del filtro neural, validado en partida caminando y girando la cámara entre la multitud.
 - [x] ACUHardcore (dificultad, crash de arranque en AMD, ventana sin bordes).
 - [x] Preset ACU-Fotorrealista probado de día, de noche, con lluvia y en interiores.
 
 Próximo:
-- [ ] Validar en partida el rechazo de historial con multitudes y en cinemáticas reales (en curso).
+- [ ] Validar el rechazo de historial en cinemáticas reales.
 - [ ] Publicar binarios: con permiso del autor de ACUFixes o reescribiendo los headers de CommonLibACU que usan los plugins.
 - [ ] Guía de compilación probada en una máquina limpia y script de instalación de un paso.
 - [ ] Vectores de movimiento por objeto (personajes, multitudes, ropa) para FSR, el filtro neural y el frame generation; hoy solo hay movimiento de cámara.

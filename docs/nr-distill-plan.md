@@ -65,6 +65,10 @@ window grid differs; training absorbs it.
   36.07 dB. Runs 4 and 5 (rel weight 0.001 and 0.002) were worse than 0.1, so the segment term stays. Frame
   `172332/game_0047` stays at 23.8 dB: the teacher darkens it far more than its neighbours and the student does not
   follow. The gain tracks the new frames more than the extra steps, so run8 grows the game set to 1200.
+- run8 (init run7, same recipe, 4000 steps, 1200 game frames): on the same splits as run7, 34.43 dB on the 120-frame
+  game holdout (run7 33.92) and 34.17 dB on the old 40 (run7 33.86); train game frames 36.36 dB (run7 35.53), so the
+  train/holdout gap stays near 2 dB. Frame `172332/game_0047` still sits at 23.8 dB. Returns are diminishing (+0.3 to
+  +0.5 dB for 400 more frames), so training stops here; run8 replaces run7 as `nr_small`.
 - In game (RX 7800 XT, 1760x990 -> 2560x1440, `on jitter framegen hudless nr nr_reuse=3`): network GPU time per
   job 18.6 ms (ht) vs 12.4 ms (small, -33 %). Side by side screenshots at 2x zoom are almost identical; the fine grid
   visible on dark walls shows with both networks.

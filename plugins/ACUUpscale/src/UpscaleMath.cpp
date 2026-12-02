@@ -54,6 +54,70 @@ bool ParseNumber(std::string_view text, float& value)
     return result.ec == std::errc{} && result.ptr == last && std::isfinite(value);
 }
 
+char LowerAscii(char value)
+{
+    return (value >= 'A' && value <= 'Z') ? static_cast<char>(value - 'A' + 'a') : value;
+}
+
+std::string LowerWord(std::string_view word)
+{
+    std::string lower(word);
+    for (char& value : lower)
+    {
+        value = LowerAscii(value);
+    }
+    return lower;
+}
+
+std::vector<std::string_view> SplitSceneWords(std::string_view line)
+{
+    std::vector<std::string_view> words;
+    size_t position = 0;
+    while (position < line.size())
+    {
+        while (position < line.size() && IsWhitespace(line[position]))
+        {
+            ++position;
+        }
+        const size_t start = position;
+        while (position < line.size() && !IsWhitespace(line[position]))
+        {
+            ++position;
+        }
+        if (position > start)
+        {
+            words.push_back(line.substr(start, position - start));
+        }
+    }
+    return words;
+}
+
+std::optional<unsigned> SceneSeasonId(const std::string& name)
+{
+    if (name == "morning")
+    {
+        return 4;
+    }
+    if (name == "day")
+    {
+        return 5;
+    }
+    if (name == "evening")
+    {
+        return 6;
+    }
+    if (name == "night")
+    {
+        return 7;
+    }
+    return std::nullopt;
+}
+
+bool IsSceneWeatherName(const std::string& name)
+{
+    return name == "clear" || name == "cloudy" || name == "lightrain" || name == "heavyrain" || name == "free";
+}
+
 float At(const Matrix16& matrix, int row, int column)
 {
     return matrix.m[column * 4 + row];
@@ -308,6 +372,76 @@ std::optional<size_t> FindProviderIndex(const std::vector<std::string>& names, i
         {
             return i;
         }
+    }
+    return std::nullopt;
+}
+
+std::optional<SceneCommand> ParseSceneCommand(std::string_view line)
+{
+    const std::vector<std::string_view> words = SplitSceneWords(line);
+    if (words.empty() || words[0].front() == '#')
+    {
+        return std::nullopt;
+    }
+    const std::string verb = LowerWord(words[0]);
+    if (verb == "pos")
+    {
+        if (words.size() != 1)
+        {
+            return std::nullopt;
+        }
+        SceneCommand command{};
+        command.verb = SceneVerb::Pos;
+        return command;
+    }
+    if (verb == "tod")
+    {
+        if (words.size() != 2)
+        {
+            return std::nullopt;
+        }
+        const std::optional<unsigned> seasonId = SceneSeasonId(LowerWord(words[1]));
+        if (!seasonId)
+        {
+            return std::nullopt;
+        }
+        SceneCommand command{};
+        command.verb = SceneVerb::TimeOfDay;
+        command.seasonId = *seasonId;
+        return command;
+    }
+    if (verb == "weather")
+    {
+        if (words.size() != 2)
+        {
+            return std::nullopt;
+        }
+        const std::string weather = LowerWord(words[1]);
+        if (!IsSceneWeatherName(weather))
+        {
+            return std::nullopt;
+        }
+        SceneCommand command{};
+        command.verb = SceneVerb::Weather;
+        command.weather = weather;
+        return command;
+    }
+    if (verb == "teleport" || verb == "move")
+    {
+        if (words.size() != 4)
+        {
+            return std::nullopt;
+        }
+        SceneCommand command{};
+        command.verb = verb == "teleport" ? SceneVerb::Teleport : SceneVerb::Move;
+        for (size_t i = 0; i < command.xyz.size(); ++i)
+        {
+            if (!ParseNumber(words[i + 1], command.xyz[i]))
+            {
+                return std::nullopt;
+            }
+        }
+        return command;
     }
     return std::nullopt;
 }

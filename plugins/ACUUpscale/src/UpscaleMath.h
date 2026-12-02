@@ -37,3 +37,19 @@ struct WordChange
 };
 
 std::vector<WordChange> ChangedWords(const uint8_t* previous, const uint8_t* current, size_t bytes, size_t maxCount);
+
+enum class SceneVerb { Pos, TimeOfDay, Weather, Teleport, Move };
+
+struct SceneCommand
+{
+    SceneVerb verb;
+    unsigned seasonId = 0;      // TimeOfDay: 4 morning, 5 day, 6 evening, 7 night
+    std::string weather;        // Weather: "clear", "cloudy", "lightrain", "heavyrain" or "free"
+    std::array<float, 3> xyz{}; // Teleport: absolute position; Move: offset added to the current position
+};
+
+// One command per line, words separated by spaces, case-insensitive verbs and names:
+//   pos | tod morning|day|evening|night | weather clear|cloudy|lightrain|heavyrain|free
+//   | teleport <x> <y> <z> | move <dx> <dy> <dz>
+// Empty lines and lines starting with '#' are skipped. Returns nullopt for anything else.
+std::optional<SceneCommand> ParseSceneCommand(std::string_view line);

@@ -454,11 +454,78 @@ int TestChangedWords()
     }
     return 0;
 }
+
+int TestSceneCommand()
+{
+    const auto pos = ParseSceneCommand("pos");
+    if (!pos || pos->verb != SceneVerb::Pos)
+    {
+        return Fail("scene pos");
+    }
+    const auto night = ParseSceneCommand("tod night");
+    if (!night || night->verb != SceneVerb::TimeOfDay || night->seasonId != 7)
+    {
+        return Fail("scene tod night");
+    }
+    const auto day = ParseSceneCommand("TOD Day");
+    if (!day || day->verb != SceneVerb::TimeOfDay || day->seasonId != 5)
+    {
+        return Fail("scene tod day");
+    }
+    const auto morning = ParseSceneCommand("tod morning");
+    if (!morning || morning->seasonId != 4)
+    {
+        return Fail("scene tod morning");
+    }
+    const auto evening = ParseSceneCommand("tod evening");
+    if (!evening || evening->seasonId != 6)
+    {
+        return Fail("scene tod evening");
+    }
+    const auto rain = ParseSceneCommand("weather heavyrain");
+    if (!rain || rain->verb != SceneVerb::Weather || rain->weather != "heavyrain")
+    {
+        return Fail("scene weather heavyrain");
+    }
+    const auto free = ParseSceneCommand("Weather FREE");
+    if (!free || free->verb != SceneVerb::Weather || free->weather != "free")
+    {
+        return Fail("scene weather free");
+    }
+    const auto teleport = ParseSceneCommand("teleport 1.5 -2 30");
+    if (!teleport || teleport->verb != SceneVerb::Teleport || !Near(teleport->xyz[0], 1.5f)
+        || !Near(teleport->xyz[1], -2.0f) || !Near(teleport->xyz[2], 30.0f))
+    {
+        return Fail("scene teleport values");
+    }
+    const auto move = ParseSceneCommand("move 0 0 -12.5");
+    if (!move || move->verb != SceneVerb::Move || !Near(move->xyz[0], 0.0f) || !Near(move->xyz[1], 0.0f)
+        || !Near(move->xyz[2], -12.5f))
+    {
+        return Fail("scene move values");
+    }
+    const auto padded = ParseSceneCommand("  TELEPORT 1 2 3  ");
+    if (!padded || padded->verb != SceneVerb::Teleport || !Near(padded->xyz[2], 3.0f))
+    {
+        return Fail("scene padded teleport");
+    }
+    constexpr std::array<std::string_view, 10> invalidSpecs{
+        "weather snow", "teleport 1 2", "tod", "# note", "", "   ", "pos now", "move 1 2", "tod noon", "dance",
+    };
+    for (const std::string_view spec : invalidSpecs)
+    {
+        if (ParseSceneCommand(spec))
+        {
+            return Fail("scene rejects invalid command");
+        }
+    }
+    return 0;
+}
 }
 
 int main()
 {
-    if (TestParse() || TestKindMask() || TestHalton() || TestNeedsComposite() || TestRenderScaleTarget() || TestMatrices() || TestCurrentToPreviousStatic() || TestCurrentToPreviousMove() || TestProvider() || TestChangedWords())
+    if (TestParse() || TestKindMask() || TestHalton() || TestNeedsComposite() || TestRenderScaleTarget() || TestMatrices() || TestCurrentToPreviousStatic() || TestCurrentToPreviousMove() || TestProvider() || TestChangedWords() || TestSceneCommand())
     {
         return 1;
     }

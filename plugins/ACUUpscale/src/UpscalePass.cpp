@@ -103,6 +103,7 @@ struct Options
     float neuralIntensity = 1.0f;
     bool neuralSmall = false;
     float neuralJitter = 1.0f;
+    float neuralReject = 1.0f;
     float uiGain = 64.0f;
     bool uiMask = false;
     int providerMajor = 4;
@@ -623,6 +624,7 @@ FsrBridge::Frame BuildFrame(PixelOffset jitter, const Options& options)
     frame.neuralSmall = options.neuralSmall;
     frame.nrJitterX = jitter.x * options.neuralJitter;
     frame.nrJitterY = jitter.y * options.neuralJitter;
+    frame.neuralReject = options.neuralReject;
     return frame;
 }
 
@@ -825,6 +827,7 @@ std::optional<Options> ReadControlFile()
     options.neuralIntensity = FloatOption(words, "nr_int=", 0.0f, 2.0f, 1.0f);
     options.neuralSmall = words.count("nr_small") > 0;
     options.neuralJitter = FloatOption(words, "nr_jit=", -2.0f, 2.0f, 1.0f);
+    options.neuralReject = FloatOption(words, "nr_rej=", 0.0f, 4.0f, 1.0f);
     options.uiGain = FloatOption(words, "ui_gain=", 0.0f, 1024.0f, 64.0f);
     options.uiMask = words.count("uimask") > 0;
     options.providerMajor = words.count("fsr3") ? 3 : 4;
@@ -848,6 +851,7 @@ std::string Describe(const Options& options)
         + (options.neuralReuse >= 2 ? " nr-reuse " + std::to_string(options.neuralReuse) : "")
         + (options.neural ? " nr-intensity " + std::to_string(options.neuralIntensity) : "")
         + (options.neural ? " nr-jitter " + std::to_string(options.neuralJitter) : "")
+        + (options.neural ? " nr-reject " + std::to_string(options.neuralReject) : "")
         + (options.uiGain != 64.0f ? " ui-gain " + std::to_string(options.uiGain) : "") + (options.uiMask ? " ui-mask" : "")
         + (options.providerMajor == 3 ? " fsr3" : "") + (options.fsrDebug ? " fsr-debug" : "");
 }
@@ -875,7 +879,7 @@ void PollControlFile()
         || options.hudless != g_options.hudless || options.sharpness != g_options.sharpness
         || options.neural != g_options.neural || options.neuralReuse != g_options.neuralReuse
         || options.neuralIntensity != g_options.neuralIntensity || options.neuralSmall != g_options.neuralSmall
-        || options.neuralJitter != g_options.neuralJitter
+        || options.neuralJitter != g_options.neuralJitter || options.neuralReject != g_options.neuralReject
         || options.uiGain != g_options.uiGain || options.uiMask != g_options.uiMask
         || options.providerMajor != g_options.providerMajor || options.fsrDebug != g_options.fsrDebug;
     if (changed)

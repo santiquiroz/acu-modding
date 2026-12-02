@@ -108,6 +108,10 @@ def main():
          a.out / "accumulate_spv.h", bridge / "accumulate.comp"]
     )
     run(
+        [glslang, "-V", "--target-env", "vulkan1.2", "--vn", "kCurrentSpv", "-o",
+         a.out / "current_spv.h", bridge / "current.comp"]
+    )
+    run(
         ["g++", "-std=c++20", "-O2", "-w", "-shared", "-DVK_USE_PLATFORM_WIN32_KHR"]
         + defines
         + ["-I" + str(core), "-I" + str(bridge), "-I" + str(a.out)]

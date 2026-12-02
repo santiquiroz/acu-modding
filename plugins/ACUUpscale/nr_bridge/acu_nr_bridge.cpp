@@ -9,9 +9,11 @@
 #include "apply_delta_spv.h"
 #include "snapshot_spv.h"
 #include "accumulate_spv.h"
+#include "current_spv.h"
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -109,6 +111,7 @@ struct AcuNr {
     uint32_t netH = 0;
     nrvk::Context::Image out[2]{};
     nrvk::Context::Image in[2]{};
+    nrvk::Context::Image cur{};
     nrvk::Context::Image snapDepth{};
     nrvk::Context::Image snapMotion{};
     nrvk::Context::Image acc[2][2]{};
@@ -126,10 +129,14 @@ struct AcuNr {
     VkDescriptorSetLayout accSetLayout = VK_NULL_HANDLE;
     VkPipelineLayout accPipelineLayout = VK_NULL_HANDLE;
     VkPipeline accPipeline = VK_NULL_HANDLE;
+    VkDescriptorSetLayout currentSetLayout = VK_NULL_HANDLE;
+    VkPipelineLayout currentPipelineLayout = VK_NULL_HANDLE;
+    VkPipeline currentPipeline = VK_NULL_HANDLE;
     VkDescriptorPool descPool = VK_NULL_HANDLE;
     VkDescriptorSet applySet[2][2]{};
     VkDescriptorSet accSet[2][2]{};
     VkDescriptorSet snapSet[2][2]{};
+    VkDescriptorSet currentSet = VK_NULL_HANDLE;
     int applied = -1;
     uint64_t appliedJob = 0;
     float slotJitterX[2] = {};
@@ -566,9 +573,25 @@ struct ApplyPush {
     uint32_t w, h;
     float invW, invH;
     float strength;
-    float pad;
+    float reject;
     float jitterDeltaU, jitterDeltaV;
 };
+
+struct CurPush {
+    uint32_t netW, netH;
+    float invNetW, invNetH;
+};
+
+float frame_reject(const AcuNrFrame* frame) {
+    float r = 1.0f;
+    if (frame->size >= offsetof(AcuNrFrame, reject) + sizeof(float))
+        r = frame->reject;
+    if (r < 0.0f)
+        r = 0.0f;
+    if (r > 4.0f)
+        r = 4.0f;
+    return r;
+}
 
 struct SnapPush {
     uint32_t netW, netH;
@@ -585,8 +608,8 @@ struct AccPush {
 
 void build_apply_pipeline(AcuNr* nr) {
     VkDevice device = nr->ctx.device;
-    VkDescriptorSetLayoutBinding bindings[4]{};
-    for (int i = 0; i < 4; ++i) {
+    VkDescriptorSetLayoutBinding bindings[5]{};
+    for (int i = 0; i < 5; ++i) {
         bindings[i].binding = uint32_t(i);
         bindings[i].descriptorType =
             i == 0 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -594,7 +617,7 @@ void build_apply_pipeline(AcuNr* nr) {
         bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
     }
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    li.bindingCount = 4;
+    li.bindingCount = 5;
     li.pBindings = bindings;
     if (vkCreateDescriptorSetLayout(device, &li, nullptr, &nr->applySetLayout) != VK_SUCCESS)
         throw std::runtime_error("could not create the apply-pass descriptor layout");
@@ -715,6 +738,75 @@ void build_accumulate_pipeline(AcuNr* nr) {
         throw std::runtime_error("could not create the accumulate pipeline");
 }
 
+void build_current_pipeline(AcuNr* nr) {
+    VkDevice device = nr->ctx.device;
+    VkDescriptorSetLayoutBinding bindings[2]{};
+    for (int i = 0; i < 2; ++i) {
+        bindings[i].binding = uint32_t(i);
+        bindings[i].descriptorType =
+            i == 0 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        bindings[i].descriptorCount = 1;
+        bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    }
+    VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    li.bindingCount = 2;
+    li.pBindings = bindings;
+    if (vkCreateDescriptorSetLayout(device, &li, nullptr, &nr->currentSetLayout) != VK_SUCCESS)
+        throw std::runtime_error("could not create the current descriptor layout");
+    VkPushConstantRange push{};
+    push.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    push.size = sizeof(CurPush);
+    VkPipelineLayoutCreateInfo pi{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pi.setLayoutCount = 1;
+    pi.pSetLayouts = &nr->currentSetLayout;
+    pi.pushConstantRangeCount = 1;
+    pi.pPushConstantRanges = &push;
+    if (vkCreatePipelineLayout(device, &pi, nullptr, &nr->currentPipelineLayout) != VK_SUCCESS)
+        throw std::runtime_error("could not create the current pipeline layout");
+    VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    mi.codeSize = sizeof(kCurrentSpv);
+    mi.pCode = kCurrentSpv;
+    VkShaderModule module = VK_NULL_HANDLE;
+    if (vkCreateShaderModule(device, &mi, nullptr, &module) != VK_SUCCESS)
+        throw std::runtime_error("could not create the current shader module");
+    VkPipelineShaderStageCreateInfo stage{VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+    stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    stage.module = module;
+    stage.pName = "main";
+    VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    ci.stage = stage;
+    ci.layout = nr->currentPipelineLayout;
+    VkResult pr = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &ci, nullptr, &nr->currentPipeline);
+    vkDestroyShaderModule(device, module, nullptr);
+    if (pr != VK_SUCCESS)
+        throw std::runtime_error("could not create the current pipeline");
+}
+
+void write_current_set(AcuNr* nr) {
+    VkDevice device = nr->ctx.device;
+    VkDescriptorImageInfo colour{};
+    colour.sampler = nr->linearSampler;
+    colour.imageView = nr->colourView;
+    colour.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    VkDescriptorImageInfo cur{};
+    cur.imageView = nr->cur.view;
+    cur.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    VkWriteDescriptorSet writes[2]{};
+    writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[0].dstSet = nr->currentSet;
+    writes[0].dstBinding = 0;
+    writes[0].descriptorCount = 1;
+    writes[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[0].pImageInfo = &colour;
+    writes[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[1].dstSet = nr->currentSet;
+    writes[1].dstBinding = 1;
+    writes[1].descriptorCount = 1;
+    writes[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    writes[1].pImageInfo = &cur;
+    vkUpdateDescriptorSets(device, 2, writes, 0, nullptr);
+}
+
 void write_apply_set(AcuNr* nr, int s, int q) {
     VkDevice device = nr->ctx.device;
     VkDescriptorImageInfo colour{};
@@ -732,7 +824,11 @@ void write_apply_set(AcuNr* nr, int s, int q) {
     acc.sampler = nr->linearSampler;
     acc.imageView = nr->acc[s][q].view;
     acc.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-    VkWriteDescriptorSet writes[4]{};
+    VkDescriptorImageInfo cur{};
+    cur.sampler = nr->linearSampler;
+    cur.imageView = nr->cur.view;
+    cur.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    VkWriteDescriptorSet writes[5]{};
     writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
     writes[0].dstSet = nr->applySet[s][q];
     writes[0].dstBinding = 0;
@@ -757,7 +853,13 @@ void write_apply_set(AcuNr* nr, int s, int q) {
     writes[3].descriptorCount = 1;
     writes[3].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     writes[3].pImageInfo = &acc;
-    vkUpdateDescriptorSets(device, 4, writes, 0, nullptr);
+    writes[4].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[4].dstSet = nr->applySet[s][q];
+    writes[4].dstBinding = 4;
+    writes[4].descriptorCount = 1;
+    writes[4].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[4].pImageInfo = &cur;
+    vkUpdateDescriptorSets(device, 5, writes, 0, nullptr);
 }
 
 void write_acc_set(AcuNr* nr, int s, int q) {
@@ -871,11 +973,11 @@ void build_desc_sets(AcuNr* nr) {
     VkDevice device = nr->ctx.device;
     VkDescriptorPoolSize sizes[2]{};
     sizes[0].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-    sizes[0].descriptorCount = 24;
+    sizes[0].descriptorCount = 32;
     sizes[1].type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    sizes[1].descriptorCount = 32;
+    sizes[1].descriptorCount = 48;
     VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-    dpi.maxSets = 12;
+    dpi.maxSets = 16;
     dpi.poolSizeCount = 2;
     dpi.pPoolSizes = sizes;
     if (vkCreateDescriptorPool(device, &dpi, nullptr, &nr->descPool) != VK_SUCCESS)
@@ -919,6 +1021,13 @@ void build_desc_sets(AcuNr* nr) {
     nr->snapSet[0][1] = snapSets[1];
     nr->snapSet[1][0] = snapSets[2];
     nr->snapSet[1][1] = snapSets[3];
+    VkDescriptorSetAllocateInfo currentAi{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    currentAi.descriptorPool = nr->descPool;
+    currentAi.descriptorSetCount = 1;
+    currentAi.pSetLayouts = &nr->currentSetLayout;
+    if (vkAllocateDescriptorSets(device, &currentAi, &nr->currentSet) != VK_SUCCESS)
+        throw std::runtime_error("could not allocate the current descriptor set");
+    write_current_set(nr);
     for (int s = 0; s < 2; ++s)
         for (int q = 0; q < 2; ++q)
             write_apply_set(nr, s, q);
@@ -946,6 +1055,8 @@ void build_async(AcuNr* nr) {
     nr->ctx.transition(nr->snapDepth, VK_IMAGE_LAYOUT_GENERAL);
     nr->snapMotion = nr->ctx.image(nr->netW, nr->netH, kMotionFormat, true, false, true);
     nr->ctx.transition(nr->snapMotion, VK_IMAGE_LAYOUT_GENERAL);
+    nr->cur = nr->ctx.image(nr->netW, nr->netH, kNetColourFormat, true, false, true);
+    nr->ctx.transition(nr->cur, VK_IMAGE_LAYOUT_GENERAL);
     VkDevice device = nr->ctx.device;
     nr->colourView = make_view(device, nr->colourImage, kColourFormat);
     nr->depthView = make_view(device, nr->depthImage, kDepthFormat);
@@ -960,6 +1071,7 @@ void build_async(AcuNr* nr) {
     build_apply_pipeline(nr);
     build_snapshot_pipeline(nr);
     build_accumulate_pipeline(nr);
+    build_current_pipeline(nr);
     build_desc_sets(nr);
 }
 
@@ -995,10 +1107,19 @@ void record_apply(AcuNr* nr, VkCommandBuffer cmd, const AcuNrFrame* frame) {
     VkDescriptorSet set = nr->applySet[s][nr->pp[s]];
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, nr->applyPipelineLayout, 0, 1, &set, 0, nullptr);
     ApplyPush push{nr->width, nr->height, 1.0f / float(nr->width), 1.0f / float(nr->height),
-        edit_strength(nr->netW, nr->width), 0.0f, (nr->slotJitterX[s] - frame->jitterX) / float(nr->width),
+        edit_strength(nr->netW, nr->width), frame_reject(frame), (nr->slotJitterX[s] - frame->jitterX) / float(nr->width),
         (nr->slotJitterY[s] - frame->jitterY) / float(nr->height)};
     vkCmdPushConstants(cmd, nr->applyPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
     vkCmdDispatch(cmd, (nr->width + 7) / 8, (nr->height + 7) / 8, 1);
+}
+
+void record_current(AcuNr* nr, VkCommandBuffer cmd) {
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, nr->currentPipeline);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, nr->currentPipelineLayout, 0, 1, &nr->currentSet, 0,
+        nullptr);
+    CurPush push{nr->netW, nr->netH, 1.0f / float(nr->netW), 1.0f / float(nr->netH)};
+    vkCmdPushConstants(cmd, nr->currentPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
+    vkCmdDispatch(cmd, (nr->netW + 7) / 8, (nr->netH + 7) / 8, 1);
 }
 
 void record_job_engine(AcuNr* nr, VkCommandBuffer cmd, int p, bool hasHistory, const AcuNrFrame* frame) {
@@ -1189,12 +1310,25 @@ void release_gpu(AcuNr* nr) {
             vkDestroyDescriptorSetLayout(nr->ctx.device, nr->accSetLayout, nullptr);
             nr->accSetLayout = VK_NULL_HANDLE;
         }
+        if (nr->currentPipeline) {
+            vkDestroyPipeline(nr->ctx.device, nr->currentPipeline, nullptr);
+            nr->currentPipeline = VK_NULL_HANDLE;
+        }
+        if (nr->currentPipelineLayout) {
+            vkDestroyPipelineLayout(nr->ctx.device, nr->currentPipelineLayout, nullptr);
+            nr->currentPipelineLayout = VK_NULL_HANDLE;
+        }
+        if (nr->currentSetLayout) {
+            vkDestroyDescriptorSetLayout(nr->ctx.device, nr->currentSetLayout, nullptr);
+            nr->currentSetLayout = VK_NULL_HANDLE;
+        }
         if (nr->descPool) {
             vkDestroyDescriptorPool(nr->ctx.device, nr->descPool, nullptr);
             nr->descPool = VK_NULL_HANDLE;
             for (int s = 0; s < 2; ++s)
                 for (int q = 0; q < 2; ++q)
                     nr->applySet[s][q] = nr->accSet[s][q] = nr->snapSet[s][q] = VK_NULL_HANDLE;
+            nr->currentSet = VK_NULL_HANDLE;
         }
         if (nr->linearSampler) {
             vkDestroySampler(nr->ctx.device, nr->linearSampler, nullptr);
@@ -1221,6 +1355,8 @@ void release_gpu(AcuNr* nr) {
                 if (nr->acc[s][q].handle)
                     nr->ctx.destroy(nr->acc[s][q]);
         }
+        if (nr->cur.handle)
+            nr->ctx.destroy(nr->cur);
         if (nr->snapDepth.handle)
             nr->ctx.destroy(nr->snapDepth);
         if (nr->snapMotion.handle)
@@ -1520,7 +1656,7 @@ const char* acu_nr_status(AcuNr* nr) {
 }
 
 int acu_nr_run(AcuNr* nr, const AcuNrFrame* frame) {
-    if (!nr || !frame || frame->size != sizeof(AcuNrFrame))
+    if (!nr || !frame || frame->size < offsetof(AcuNrFrame, reject) || frame->size > sizeof(AcuNrFrame))
         return 0;
     if (nr->state.load() != ACU_NR_READY)
         return 0;
@@ -1609,8 +1745,11 @@ int acu_nr_run(AcuNr* nr, const AcuNrFrame* frame) {
             clear_slot_motion(nr, cmd, p);
             mem_barrier(cmd);
         }
-        if (nr->applied != -1)
+        if (nr->applied != -1) {
+            record_current(nr, cmd);
+            mem_barrier(cmd);
             record_apply(nr, cmd, frame);
+        }
     } catch (const std::exception& e) {
         fail_nr(nr, e.what());
         return 0;

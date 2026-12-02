@@ -569,6 +569,7 @@ bool RunOnGpu(ID3D11DeviceContext* immediate, const FsrBridge::Frame& frame)
         nrFrame.intensity = frame.neuralIntensity;
         nrFrame.jitterX = frame.nrJitterX;
         nrFrame.jitterY = frame.nrJitterY;
+        nrFrame.reject = frame.neuralReject;
         g.nrRun(g.nr, &nrFrame);
     }
     if (!RecordDispatch(frame))

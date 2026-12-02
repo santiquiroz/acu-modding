@@ -54,6 +54,7 @@ typedef struct AcuNrFrame
     float intensity;             /* 0..2, 1 = the network's own strength */
     float jitterX;
     float jitterY; /* render pixels this frame's scene was jittered by: content moved +x right, +y down */
+    float reject; /* history rejection tolerance: 0 off, 1 default, larger keeps more of the edit where content changed */
 } AcuNrFrame;
 
 /* Returns at once; null only when the arguments are unusable. The device, the textures' import and the network are

@@ -60,6 +60,11 @@ window grid differs; training absorbs it.
 - run6 (init run3, lr 5e-5, rel weight 0.1, 80 % game frames, 400 captured game frames): 3000 steps, 36.95 dB on
   the dev holdout and 33.47 dB on held-out game frames (edit correlation 0.915). Most of the remaining error is low
   frequency (8x8 blocks); a global affine correction only buys 0.2 dB, so 40 dB looks out of reach for this shape.
+- run7 (init run6, same recipe, 4000 steps; captures grew the game frames to 800 mid-run): 33.86 dB on the same 40
+  held-out game frames (run6 33.47) and 33.90 dB on the new 80-frame game holdout (run6 33.22); train game frames
+  36.07 dB. Runs 4 and 5 (rel weight 0.001 and 0.002) were worse than 0.1, so the segment term stays. Frame
+  `172332/game_0047` stays at 23.8 dB: the teacher darkens it far more than its neighbours and the student does not
+  follow. The gain tracks the new frames more than the extra steps, so run8 grows the game set to 1200.
 - In game (RX 7800 XT, 1760x990 -> 2560x1440, `on jitter framegen hudless nr nr_reuse=3`): network GPU time per
   job 18.6 ms (ht) vs 12.4 ms (small, -33 %). Side by side screenshots at 2x zoom are almost identical; the fine grid
   visible on dark walls shows with both networks.

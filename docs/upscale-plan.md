@@ -163,8 +163,11 @@ Medido a 1760x990 → 2560x1440 (mismo tejado): FSR on 61 fps (51-53 a nativa); 
 47 fps de juego y 91-94 presentados (40 → 80 a nativa). Escena casi igual a FSR nativo y texto de UI limpio.
 Sin FSR, en ese modo se ve la franja del motor: hay que volver a `WindowMode=0` y 2560x1440.
 
-Limitación: el motor cree que la UI está en la franja, así que el clic con mouse en menús queda corrido
-(teclado y mando funcionan). Arreglo pendiente: mapear `GetCursorPos` con el viewport de la pasada 186.
+Mouse en menús: funciona. El motor dibuja la franja (viewport de la pasada 186 = 853,0,853x1440), pero ubica el
+cursor con `displayWithoutLetterBox` = 2560x1440, así que su cursor y sus clics coinciden con la imagen a pantalla
+completa que escribe `UpscaleComposite`. Medido el 2026-12-02 con `MouseProbe` (`ACUUpscale-mouseprobe.txt`): el
+cursor del juego se dibuja donde está el de Windows en (256,720) y (2304,720), y un clic en "Play Together", fuera de
+la franja, lo selecciona. En este menú el hover no resalta; el clic sí.
 
 ## Restricciones
 

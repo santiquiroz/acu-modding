@@ -87,9 +87,9 @@ generation sigue igual (HUDLess = salida de FSR a D; render y display del contex
 
 ### 6. Fuera de alcance (anotar como limitación)
 
-El cursor en los menús del juego: el motor cree que la UI está en la franja central, así que el clic con mouse en
-menús queda corrido. Teclado y mando funcionan. Se resuelve después mapeando `GetCursorPos` con el viewport de
-la pasada 186.
+El cursor en los menús del juego: medido después (2026-12-02, `docs/contract-mouse-probe.md`) no hace falta
+arreglo. El motor ubica el cursor con `displayWithoutLetterBox` (2560x1440), no con la franja, y los clics caen
+donde se ven con la composición a pantalla completa.
 
 ## Reglas
 

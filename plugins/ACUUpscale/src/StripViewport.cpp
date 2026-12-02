@@ -9,6 +9,7 @@
 
 #include <wrl/client.h>
 
+#include <chrono>
 #include <sstream>
 
 using Microsoft::WRL::ComPtr;
@@ -26,6 +27,14 @@ bool g_backBuffer = false;
 unsigned g_targetWidth = 0;
 unsigned g_targetHeight = 0;
 bool g_widenLogged = false;
+// The resource is raw so ResizeBuffers does not encounter a retained reference.
+ID3D11Resource* g_backBufferResource = nullptr;
+unsigned g_backBufferWidth = 0;
+unsigned g_backBufferHeight = 0;
+bool g_costLogged = false;
+double g_hookMicros = 0.0;
+unsigned g_hookCalls = 0;
+unsigned g_framesMeasured = 0;
 
 void CallRSSetViewports(ID3D11DeviceContext* self, UINT count, const D3D11_VIEWPORT* viewports)
 {
@@ -33,35 +42,45 @@ void CallRSSetViewports(ID3D11DeviceContext* self, UINT count, const D3D11_VIEWP
     reinterpret_cast<Fn>(g_originalRSSetViewports)(self, count, viewports);
 }
 
-ComPtr<ID3D11Texture2D> BackBuffer()
+void RefreshBackBuffer()
 {
-    ComPtr<ID3D11Texture2D> back;
-    if (IDXGISwapChain* swapchain = GameSwapchain())
+    g_backBufferResource = nullptr;
+    g_backBufferWidth = 0;
+    g_backBufferHeight = 0;
+    IDXGISwapChain* swapchain = GameSwapchain();
+    if (!swapchain)
     {
-        swapchain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(back.GetAddressOf()));
+        return;
     }
-    return back;
+    ComPtr<ID3D11Texture2D> backBuffer;
+    if (FAILED(swapchain->GetBuffer(
+            0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(backBuffer.GetAddressOf()))))
+    {
+        return;
+    }
+    D3D11_TEXTURE2D_DESC desc{};
+    backBuffer->GetDesc(&desc);
+    g_backBufferWidth = desc.Width;
+    g_backBufferHeight = desc.Height;
+    ComPtr<ID3D11Resource> resource;
+    if (FAILED(backBuffer.As(&resource)))
+    {
+        g_backBufferWidth = 0;
+        g_backBufferHeight = 0;
+        return;
+    }
+    g_backBufferResource = resource.Get();
 }
 
-bool BackBufferSize(ID3D11RenderTargetView* view, unsigned& width, unsigned& height)
+bool IsBackBuffer(ID3D11RenderTargetView* view)
 {
-    if (!view)
+    if (!view || !g_backBufferResource)
     {
         return false;
     }
     ComPtr<ID3D11Resource> bound;
     view->GetResource(&bound);
-    ComPtr<ID3D11Texture2D> boundTexture;
-    const ComPtr<ID3D11Texture2D> back = BackBuffer();
-    if (!back.Get() || FAILED(bound.As(&boundTexture)) || boundTexture.Get() != back.Get())
-    {
-        return false;
-    }
-    D3D11_TEXTURE2D_DESC desc{};
-    boundTexture->GetDesc(&desc);
-    width = desc.Width;
-    height = desc.Height;
-    return true;
+    return bound.Get() == g_backBufferResource;
 }
 
 void LogWidenedOnce(const D3D11_VIEWPORT& source)
@@ -107,25 +126,17 @@ void STDMETHODCALLTYPE HookRSSetViewports(ID3D11DeviceContext* self, UINT count,
     CallRSSetViewports(self, count, viewports);
 }
 
-void STDMETHODCALLTYPE HookOMSetRenderTargets(
+void AfterSetRenderTargets(
     ID3D11DeviceContext* self, UINT count, ID3D11RenderTargetView* const* views, ID3D11DepthStencilView* depth)
 {
-    using Fn = decltype(&HookOMSetRenderTargets);
-    reinterpret_cast<Fn>(g_originalOMSetRenderTargets)(self, count, views, depth);
-    if (self != g_immediate)
-    {
-        return;
-    }
     g_backBuffer = false;
     if (count >= 1 && views)
     {
-        unsigned width = 0;
-        unsigned height = 0;
-        if (BackBufferSize(views[0], width, height))
+        if (IsBackBuffer(views[0]))
         {
             g_backBuffer = true;
-            g_targetWidth = width;
-            g_targetHeight = height;
+            g_targetWidth = g_backBufferWidth;
+            g_targetHeight = g_backBufferHeight;
         }
     }
     if (!g_backBuffer)
@@ -139,6 +150,27 @@ void STDMETHODCALLTYPE HookOMSetRenderTargets(
     {
         self->RSSetViewports(currentCount, current);
     }
+}
+
+void STDMETHODCALLTYPE HookOMSetRenderTargets(
+    ID3D11DeviceContext* self, UINT count, ID3D11RenderTargetView* const* views, ID3D11DepthStencilView* depth)
+{
+    using Fn = decltype(&HookOMSetRenderTargets);
+    reinterpret_cast<Fn>(g_originalOMSetRenderTargets)(self, count, views, depth);
+    if (self != g_immediate)
+    {
+        return;
+    }
+    if (!g_costLogged)
+    {
+        const auto started = std::chrono::steady_clock::now();
+        AfterSetRenderTargets(self, count, views, depth);
+        const auto elapsed = std::chrono::steady_clock::now() - started;
+        g_hookMicros += std::chrono::duration<double, std::micro>(elapsed).count();
+        ++g_hookCalls;
+        return;
+    }
+    AfterSetRenderTargets(self, count, views, depth);
 }
 
 bool InstallHooks()
@@ -156,11 +188,8 @@ bool InstallHooks()
     return WriteVtableSlot(vtable, D::RSSetViewports, reinterpret_cast<void*>(&HookRSSetViewports))
         && WriteVtableSlot(vtable, D::OMSetRenderTargets, reinterpret_cast<void*>(&HookOMSetRenderTargets));
 }
-}
 
-namespace StripViewport
-{
-void Tick()
+void InstallOnce()
 {
     if (g_installed || g_installLogged || FrameProbe::IsCapturing())
     {
@@ -175,5 +204,34 @@ void Tick()
     g_installed = InstallHooks();
     g_installLogged = true;
     Log(g_installed ? "strip viewport: hooks installed" : "strip viewport: hooks failed: no context or VirtualProtect");
+}
+
+constexpr unsigned kCostFrames = 600;
+
+void LogHookCostOnce()
+{
+    if (g_costLogged || ++g_framesMeasured < kCostFrames)
+    {
+        return;
+    }
+    std::ostringstream line;
+    line << "strip viewport: " << (g_hookCalls / double(kCostFrames)) << " binds/frame, "
+         << (g_hookMicros / kCostFrames) << " us/frame in the hook";
+    Log(line.str());
+    g_costLogged = true;
+}
+}
+
+namespace StripViewport
+{
+void Tick()
+{
+    InstallOnce();
+    if (!g_installed)
+    {
+        return;
+    }
+    RefreshBackBuffer();
+    LogHookCostOnce();
 }
 }

@@ -45,6 +45,25 @@ Grano quitado (2026-11-29): Crystallis (`Zenteon_FilmGrain.fx`) simula granos de
 
 Videos de inicio: los 32 `.bk2` de logos y avisos (`UbisoftLogo`, `pc_TWIMTBP`, `2secACUlogo`, `AbstergoLogo`, y `warning_disclaimer` / `pc_WarningSaving` de cada idioma) están movidos a `backups\videos-intro\` con su ruta relativa. El menú aparece a los ~18 s. Para restaurarlos, devolverlos a `videos\` del juego.
 
+## Pruebas de noche, lluvia e interior (2026-12-02)
+
+Con la configuración del usuario: 1760x990 → 2560x1440, `ACUUpscale-fsr.txt` = `on jitter framegen hudless nr nr_reuse=3`, preset `ACU-Fotorrealista`. `tools/acu-graphics-scenes.ps1` (con `tools/acu-idle-run.ps1`, que espera a que la PC esté inactiva) mueve al jugador, la hora y el clima con `ACUUpscale-scene.txt` y saca capturas con y sin efectos (Bloq Despl) en el tejado de inicio y en la galería alta de la nave de Notre-Dame, frente al rosetón (`601.65 -33.33 19.37`). Salida en `%LOCALAPPDATA%\acu-modding\graphics-scenes\<fecha>\`.
+
+| Escena | FPS (`ACUUpscale-fps.txt`, efectos sí) | Resultado |
+|---|---|---|
+| Tejado, día despejado | 47.7 | GI más cálido y más contraste; sin halos alrededor del personaje |
+| Tejado, noche despejada | 47.5 | Las zonas que iluminan los faroles quedan algo más cálidas, sin brillo de más |
+| Tejado, noche con lluvia fuerte | 46.5 | Gotas sin fantasmas de FSR, frame generation ni NR |
+| Nave, noche con lluvia / despejada | 45.9 / 45.3 | MXAO oscurece rincones y molduras, sin halos; luz de luna y vitrales iguales |
+| Nave, día | 47.7 | Igual que de noche; los vitrales brillan un poco más con efectos |
+
+Conclusión: el preset queda como está. ReShade cuesta 7-8 fps en el contador del juego (nave de noche 46 con efectos y 53 sin). Lo único raro que se ve es el tramado en tablero que usa el juego para desvanecer lo que queda pegado a la cámara (capucha, baranda): sale igual con y sin efectos y el escalado lo agranda.
+
+Trampas de la prueba:
+- `tod` lo ignora el juego mientras la misión activa (Sivert, en Notre-Dame) fija la hora o justo después de cargar. La herramienta primero lleva al jugador a la Bastilla y repite `tod` hasta que el handle de la estación cambia (1 o 2 intentos). Una desincronización devuelve la hora de la misión.
+- Teletransportarse dentro de un edificio que no tiene interior o caer al Sena desincroniza al jugador. Bajar en vertical desde el tejado no lleva a ningún interior.
+- En la galería de la nave hay un objeto de misión ("Idcirco problemata"): el primer teleport lo recogió.
+
 ## Mods de Nexus (2026-11-28)
 
 Descargados con la sesión del usuario a `downloads\nexus\<id>-<nombre>\` (fuera de git). Asset Overrides carga mods de AnvilToolkit (`.data`) en tiempo de ejecución, sin reempaquetar los `.forge`: cada mod va en `ACUFixes\plugins\AssetOverrides\<Mod>\Datapacks\`, y el orden está en `AssetOverrides\load_order.json` (`[{"Name": "<carpeta>", "Enable": true}]`, formato leído del código en NameTaken3125/AssetOverrides-ACUnity). `AssetOverrides-config.json` con `enableOnStartup: true`. También se ve y cambia en Insert → AssetOverrides.dll.

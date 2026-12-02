@@ -155,6 +155,7 @@ struct Pass
     UINT displayHeight = 0;
     bool composite = false;
     std::optional<Matrix16> previousViewProjection;
+    std::optional<Matrix16> previousCamera;
     std::chrono::steady_clock::time_point lastEvaluation{};
     bool evaluatedThisFrame = false;
     bool reset = true;
@@ -625,6 +626,21 @@ FsrBridge::Frame BuildFrame(PixelOffset jitter, const Options& options)
     return frame;
 }
 
+void NoteCameraCut(const std::optional<Matrix16>& camera)
+{
+    if (camera && g_pass.previousCamera && IsCameraCut(*g_pass.previousCamera, *camera))
+    {
+        const float travel = CameraTravelMeters(*g_pass.previousCamera, *camera);
+        const float turn = CameraTurnRadians(*g_pass.previousCamera, *camera) * 180.0f / 3.14159265f;
+        std::ostringstream line;
+        line.precision(1);
+        line << std::fixed << "upscale: camera cut " << travel << " m, " << turn << " deg -> FSR/NR/frame generation history reset";
+        Log(line.str());
+        g_pass.reset = true;
+    }
+    g_pass.previousCamera = camera;
+}
+
 void NoteCameraTiming(const std::optional<Matrix16>& recorded, const std::optional<Matrix16>& evaluated)
 {
     if (recorded && evaluated)
@@ -655,6 +671,7 @@ void Evaluate(ID3D11DeviceContext* context)
         Problem("scene color, depth or camera not found yet");
         return;
     }
+    NoteCameraCut(ReadCameraTransform());
     D3D11_TEXTURE2D_DESC color{};
     g_pass.sceneColor->GetDesc(&color);
     ComPtr<ID3D11Device> device;

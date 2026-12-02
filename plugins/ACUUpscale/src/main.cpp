@@ -8,6 +8,7 @@
 #include "MouseProbe.h"
 #include "SceneControl.h"
 #include "SceneSize.h"
+#include "StripViewport.h"
 #include "UpscalePass.h"
 
 #include "Common_Plugins/Common_PluginSide.h"
@@ -42,6 +43,7 @@ public:
         MatrixHunt::Tick();
         MouseProbe::Tick();
         SceneControl::Tick();
+        StripViewport::Tick();
     }
 
     void EveryFrameWhenMenuIsOpen() override

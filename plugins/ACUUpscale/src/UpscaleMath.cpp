@@ -11,6 +11,9 @@
 namespace
 {
 constexpr float kBasePhaseCount = 8.0f;
+// Gameplay never moves the camera that much in one frame (sprint ~0.15 m, leap of faith under 1 m at 30 fps, a fast mouse turn well under 25 degrees).
+constexpr float kCameraCutMeters = 1.5f;
+constexpr float kCameraCutRadians = 0.44f;
 
 bool IsWhitespace(char value)
 {
@@ -279,6 +282,29 @@ bool IsRenderScaleTarget(unsigned width, unsigned height, unsigned renderWidth, 
     return false;
 }
 
+std::optional<ViewportRect> WidenCentralStrip(const ViewportRect& viewport, unsigned targetWidth, unsigned targetHeight)
+{
+    if (targetWidth == 0 || targetHeight == 0)
+    {
+        return std::nullopt;
+    }
+    const float fullWidth = static_cast<float>(targetWidth);
+    const float fullHeight = static_cast<float>(targetHeight);
+    if (std::fabs(viewport.y) > 1.0f || std::fabs(viewport.height - fullHeight) > 1.0f)
+    {
+        return std::nullopt;
+    }
+    if (viewport.width < fullWidth / 8.0f || viewport.width > fullWidth - 8.0f)
+    {
+        return std::nullopt;
+    }
+    if (std::fabs(viewport.x + viewport.width * 0.5f - fullWidth * 0.5f) > 2.0f)
+    {
+        return std::nullopt;
+    }
+    return ViewportRect{0.0f, 0.0f, fullWidth, fullHeight};
+}
+
 PixelOffset HaltonJitter(uint32_t frameIndex, uint32_t phaseCount)
 {
     const uint32_t index = frameIndex % (phaseCount ? phaseCount : 1) + 1;
@@ -350,6 +376,42 @@ std::array<float, 4> TransformPoint(const Matrix16& matrix, float x, float y, fl
         result[row] = At(matrix, row, 0) * x + At(matrix, row, 1) * y + At(matrix, row, 2) * z + At(matrix, row, 3);
     }
     return result;
+}
+
+float CameraTravelMeters(const Matrix16& previousCamera, const Matrix16& currentCamera)
+{
+    const float dx = currentCamera.m[12] - previousCamera.m[12];
+    const float dy = currentCamera.m[13] - previousCamera.m[13];
+    const float dz = currentCamera.m[14] - previousCamera.m[14];
+    return std::sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+float CameraTurnRadians(const Matrix16& previousCamera, const Matrix16& currentCamera)
+{
+    float trace = 0.0f;
+    for (int row = 0; row < 3; ++row)
+    {
+        for (int column = 0; column < 3; ++column)
+        {
+            trace += At(previousCamera, row, column) * At(currentCamera, row, column);
+        }
+    }
+    float cosAngle = (trace - 1.0f) / 2.0f;
+    if (cosAngle > 1.0f)
+    {
+        cosAngle = 1.0f;
+    }
+    if (cosAngle < -1.0f)
+    {
+        cosAngle = -1.0f;
+    }
+    return std::acos(cosAngle);
+}
+
+bool IsCameraCut(const Matrix16& previousCamera, const Matrix16& currentCamera)
+{
+    return CameraTravelMeters(previousCamera, currentCamera) > kCameraCutMeters
+        || CameraTurnRadians(previousCamera, currentCamera) > kCameraCutRadians;
 }
 
 int ProviderMajorVersion(const std::string& name)

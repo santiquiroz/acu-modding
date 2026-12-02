@@ -521,11 +521,126 @@ int TestSceneCommand()
     }
     return 0;
 }
+
+Matrix16 TranslatedCamera(const Matrix16& camera, float dx, float dy, float dz)
+{
+    Matrix16 result = camera;
+    result.m[12] += dx;
+    result.m[13] += dy;
+    result.m[14] += dz;
+    return result;
+}
+
+Matrix16 RotatedWorldZ(const Matrix16& camera, float radians)
+{
+    const float c = std::cos(radians);
+    const float s = std::sin(radians);
+    Matrix16 result = camera;
+    for (int column = 0; column < 3; ++column)
+    {
+        const float x = camera.m[column * 4 + 0];
+        const float y = camera.m[column * 4 + 1];
+        result.m[column * 4 + 0] = c * x - s * y;
+        result.m[column * 4 + 1] = s * x + c * y;
+    }
+    return result;
+}
+
+int TestCameraCut()
+{
+    constexpr float kPi = 3.14159265f;
+    const Matrix16 a{{-0.9659019f, 0.2589083f, -0.000256693f, 0.0f, -0.2519517f, -0.9401765f, -0.2293216f, 0.0f,
+        -0.05961461f, -0.2214375f, 0.9733506f, 0.0f, 539.483f, 35.00886f, 25.21739f, 1.0f}};
+    const Matrix16 b{{-0.9659746f, 0.2586379f, -0.0003984384f, 0.0f, -0.2511378f, -0.9383286f, -0.2376342f, 0.0f,
+        -0.06183507f, -0.2294484f, 0.9713547f, 0.0f, 539.5355f, 35.20509f, 25.29353f, 1.0f}};
+    if (!Near(CameraTravelMeters(a, a), 0.0f) || !Near(CameraTurnRadians(a, a), 0.0f, 1e-3f) || IsCameraCut(a, a))
+    {
+        return Fail("camera cut identical");
+    }
+    if (IsCameraCut(a, b) || !Near(CameraTravelMeters(a, b), 0.21f, 0.02f))
+    {
+        return Fail("camera cut real motion");
+    }
+    if (!IsCameraCut(a, TranslatedCamera(a, 60.0f, 0.0f, 0.0f)))
+    {
+        return Fail("camera cut teleport");
+    }
+    if (IsCameraCut(a, TranslatedCamera(a, 1.4f, 0.0f, 0.0f)))
+    {
+        return Fail("camera cut below distance");
+    }
+    if (!IsCameraCut(a, TranslatedCamera(a, 1.6f, 0.0f, 0.0f)))
+    {
+        return Fail("camera cut above distance");
+    }
+    const Matrix16 turn20 = RotatedWorldZ(a, 20.0f * kPi / 180.0f);
+    if (IsCameraCut(a, turn20) || !Near(CameraTurnRadians(a, turn20), 20.0f * kPi / 180.0f, 1e-3f))
+    {
+        return Fail("camera cut small turn");
+    }
+    if (!IsCameraCut(a, RotatedWorldZ(a, 30.0f * kPi / 180.0f)))
+    {
+        return Fail("camera cut big turn");
+    }
+    const Matrix16 reverse = TranslatedCamera(RotatedWorldZ(a, kPi), 2.0f, 0.0f, 0.0f);
+    if (!IsCameraCut(a, reverse) || !Near(CameraTurnRadians(a, reverse), kPi, 1e-3f))
+    {
+        return Fail("camera cut reverse shot");
+    }
+    return 0;
+}
+
+bool IsFull(const std::optional<ViewportRect>& result, unsigned width, unsigned height)
+{
+    return result && Near(result->x, 0.0f) && Near(result->y, 0.0f) && Near(result->width, static_cast<float>(width))
+        && Near(result->height, static_cast<float>(height));
+}
+
+int TestWidenCentralStrip()
+{
+    if (!IsFull(WidenCentralStrip(ViewportRect{853.333f, 0.0f, 853.333f, 1440.0f}, 2560, 1440), 2560, 1440))
+    {
+        return Fail("widen fractional central strip");
+    }
+    if (!IsFull(WidenCentralStrip(ViewportRect{853.0f, 0.0f, 853.0f, 1440.0f}, 2560, 1440), 2560, 1440))
+    {
+        return Fail("widen integer central strip");
+    }
+    if (!IsFull(WidenCentralStrip(ViewportRect{320.0f, 0.0f, 1920.0f, 1440.0f}, 2560, 1440), 2560, 1440))
+    {
+        return Fail("widen centered pillarbox");
+    }
+    if (WidenCentralStrip(ViewportRect{0.0f, 0.0f, 2560.0f, 1440.0f}, 2560, 1440))
+    {
+        return Fail("reject already full viewport");
+    }
+    if (WidenCentralStrip(ViewportRect{0.0f, 0.0f, 1280.0f, 1440.0f}, 2560, 1440))
+    {
+        return Fail("reject left half");
+    }
+    if (WidenCentralStrip(ViewportRect{100.0f, 0.0f, 853.0f, 1440.0f}, 2560, 1440))
+    {
+        return Fail("reject off-center strip");
+    }
+    if (WidenCentralStrip(ViewportRect{853.0f, 10.0f, 853.0f, 1420.0f}, 2560, 1440))
+    {
+        return Fail("reject offset strip");
+    }
+    if (WidenCentralStrip(ViewportRect{1270.0f, 0.0f, 20.0f, 1440.0f}, 2560, 1440))
+    {
+        return Fail("reject narrower than eighth strip");
+    }
+    if (WidenCentralStrip(ViewportRect{853.0f, 0.0f, 853.0f, 1440.0f}, 0, 0))
+    {
+        return Fail("reject empty target");
+    }
+    return 0;
+}
 }
 
 int main()
 {
-    if (TestParse() || TestKindMask() || TestHalton() || TestNeedsComposite() || TestRenderScaleTarget() || TestMatrices() || TestCurrentToPreviousStatic() || TestCurrentToPreviousMove() || TestProvider() || TestChangedWords() || TestSceneCommand())
+    if (TestParse() || TestKindMask() || TestHalton() || TestNeedsComposite() || TestRenderScaleTarget() || TestMatrices() || TestCurrentToPreviousStatic() || TestCurrentToPreviousMove() || TestProvider() || TestChangedWords() || TestSceneCommand() || TestCameraCut() || TestWidenCentralStrip())
     {
         return 1;
     }

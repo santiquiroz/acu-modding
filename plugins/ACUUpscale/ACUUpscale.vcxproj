@@ -132,6 +132,7 @@
     <ClCompile Include="src\FramePresenter.cpp" />
     <ClCompile Include="src\FrameGeneration.cpp" />
     <ClCompile Include="src\UpscaleComposite.cpp" />
+    <ClCompile Include="src\StripViewport.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="src\pch.h" />
@@ -156,6 +157,7 @@
     <ClInclude Include="src\FramePresenter.h" />
     <ClInclude Include="src\FrameGeneration.h" />
     <ClInclude Include="src\UpscaleComposite.h" />
+    <ClInclude Include="src\StripViewport.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

@@ -2,8 +2,11 @@
 
 #include <charconv>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <system_error>
+#include <vector>
 
 namespace
 {
@@ -307,4 +310,27 @@ std::optional<size_t> FindProviderIndex(const std::vector<std::string>& names, i
         }
     }
     return std::nullopt;
+}
+
+std::vector<WordChange> ChangedWords(const uint8_t* previous, const uint8_t* current, size_t bytes, size_t maxCount)
+{
+    std::vector<WordChange> changes;
+    if (previous == nullptr || current == nullptr)
+    {
+        return changes;
+    }
+    const size_t words = bytes / sizeof(int32_t);
+    for (size_t index = 0; index < words && changes.size() < maxCount; ++index)
+    {
+        const size_t offset = index * sizeof(int32_t);
+        if (std::memcmp(previous + offset, current + offset, sizeof(int32_t)) != 0)
+        {
+            WordChange change{};
+            change.offset = offset;
+            std::memcpy(&change.asInt, current + offset, sizeof(change.asInt));
+            std::memcpy(&change.asFloat, current + offset, sizeof(change.asFloat));
+            changes.push_back(change);
+        }
+    }
+    return changes;
 }

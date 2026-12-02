@@ -28,3 +28,12 @@ Matrix16 CurrentToPrevious(const Matrix16& previous, const Matrix16& current);
 std::array<float, 4> TransformPoint(const Matrix16& matrix, float x, float y, float z);
 int ProviderMajorVersion(const std::string& name);
 std::optional<size_t> FindProviderIndex(const std::vector<std::string>& names, int major);
+
+struct WordChange
+{
+    size_t offset;
+    int32_t asInt;
+    float asFloat;
+};
+
+std::vector<WordChange> ChangedWords(const uint8_t* previous, const uint8_t* current, size_t bytes, size_t maxCount);

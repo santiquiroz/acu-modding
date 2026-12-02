@@ -2,7 +2,9 @@
 
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -402,11 +404,61 @@ int TestCurrentToPreviousMove()
     }
     return 0;
 }
+
+int TestChangedWords()
+{
+    const std::array<uint8_t, 16> identical{};
+    if (!ChangedWords(identical.data(), identical.data(), identical.size(), 16).empty())
+    {
+        return Fail("changed words identical blocks");
+    }
+    {
+        const std::array<uint8_t, 16> previous{};
+        std::array<uint8_t, 16> current{};
+        const int32_t value = 1234;
+        std::memcpy(current.data() + 8, &value, sizeof(value));
+        const std::vector<WordChange> changes = ChangedWords(previous.data(), current.data(), previous.size(), 16);
+        if (changes.size() != 1)
+        {
+            return Fail("changed words single count");
+        }
+        float expected = 0.0f;
+        std::memcpy(&expected, &value, sizeof(expected));
+        if (changes[0].offset != 8 || changes[0].asInt != value
+            || std::memcmp(&changes[0].asFloat, &expected, sizeof(float)) != 0)
+        {
+            return Fail("changed words single value");
+        }
+    }
+    {
+        const std::array<uint8_t, 16> previous{};
+        std::array<uint8_t, 16> current{};
+        current[0] = 1;
+        current[5] = 2;
+        current[15] = 3;
+        const std::vector<WordChange> changes = ChangedWords(previous.data(), current.data(), previous.size(), 2);
+        if (changes.size() != 2 || changes[0].offset != 0 || changes[1].offset != 4)
+        {
+            return Fail("changed words max count keeps first by offset");
+        }
+    }
+    {
+        const std::array<uint8_t, 10> previous{};
+        std::array<uint8_t, 10> current{};
+        current[8] = 1;
+        current[9] = 2;
+        if (!ChangedWords(previous.data(), current.data(), previous.size(), 16).empty())
+        {
+            return Fail("changed words ignores trailing bytes");
+        }
+    }
+    return 0;
+}
 }
 
 int main()
 {
-    if (TestParse() || TestKindMask() || TestHalton() || TestNeedsComposite() || TestRenderScaleTarget() || TestMatrices() || TestCurrentToPreviousStatic() || TestCurrentToPreviousMove() || TestProvider())
+    if (TestParse() || TestKindMask() || TestHalton() || TestNeedsComposite() || TestRenderScaleTarget() || TestMatrices() || TestCurrentToPreviousStatic() || TestCurrentToPreviousMove() || TestProvider() || TestChangedWords())
     {
         return 1;
     }

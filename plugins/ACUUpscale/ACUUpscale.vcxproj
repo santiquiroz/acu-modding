@@ -119,6 +119,7 @@
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="src\MatrixHunt.cpp" />
+    <ClCompile Include="src\MouseProbe.cpp" />
     <ClCompile Include="src\InnerPointer.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
@@ -145,6 +146,7 @@
     <ClInclude Include="src\D3D11VtableIndices.h" />
     <ClInclude Include="src\CameraPatterns.h" />
     <ClInclude Include="src\MatrixHunt.h" />
+    <ClInclude Include="src\MouseProbe.h" />
     <ClInclude Include="src\InnerPointer.h" />
     <ClInclude Include="src\CameraConstants.h" />
     <ClInclude Include="src\CameraBufferJitter.h" />

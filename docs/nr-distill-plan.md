@@ -69,8 +69,20 @@ window grid differs; training absorbs it.
   game holdout (run7 33.92) and 34.17 dB on the old 40 (run7 33.86); train game frames 36.36 dB (run7 35.53), so the
   train/holdout gap stays near 2 dB. Frame `172332/game_0047` still sits at 23.8 dB. Returns are diminishing (+0.3 to
   +0.5 dB for 400 more frames), so training stops here; run8 replaces run7 as `nr_small`.
+- run9 and run10 (init run8, run8 recipe plus a low-frequency term `--low-weight`: L1 of the 8x8 block-averaged
+  difference, weights 2.0 and 0.5, 4000 steps, same 1200 frames and splits): 34.59 / 34.60 dB on the 120-frame game
+  holdout (run8 34.43), 34.34 / 34.33 dB on the old 40 (run8 34.17) and frame `172332/game_0047` at 24.37 / 24.26 dB
+  (run8 23.76). At the start the low-frequency L1 was about as large as the per-pixel L1, so most of the error is
+  regional brightness and colour. Train game frames rose to 36.98 / 37.00 dB (run8 36.36): the train/holdout gap
+  widens to about 2.4 dB, so the term helps fitting more than generalisation. The two weights tie; run9 wins the worst
+  frame and the old 40 by a hair and replaces run8 as `nr_small` (run8 kept as `dlssnr-small.run8.bin`). 40 dB stays
+  out of reach for this shape.
 - In game (RX 7800 XT, 1760x990 -> 2560x1440, `on jitter framegen hudless nr nr_reuse=3`): network GPU time per
   job 18.6 ms (ht) vs 12.4 ms (small, -33 %). Side by side screenshots at 2x zoom are almost identical; the fine grid
   visible on dark walls shows with both networks.
+- run9 in game (2026-12-03, same settings, standing still, four alternating rounds): 13.0 ms per job (small) vs about
+  21 ms (ht); median 44.6 fps vs 42.1 fps over the ht rounds where the network was already running. Right after a
+  switch back to ht the first ~30 s run a handful of jobs at 400 to 1000 ms each (the network is still building), so
+  those rounds read high fps and are left out. Screenshots side by side show no artefacts.
 - Deployed below the 40 dB gate as the opt-in `nr_small` (file installed in
   `%LOCALAPPDATA%\acu-modding\nr\inst\dlssnr-amd\dlssnr-small.bin`); plain `nr` keeps the original network.

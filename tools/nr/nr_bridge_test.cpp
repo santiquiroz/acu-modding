@@ -6,6 +6,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
+#include <math.h>
 
 #include <chrono>
 #include <string>
@@ -296,7 +298,7 @@ static void WaitReady()
     exit(4);
 }
 
-static void RunFrame(int reset)
+static void RunFrame(int reset, float intensity, float jitterX, float jitterY, float reject)
 {
     AcuNrFrame f = {};
     f.size = sizeof(f);
@@ -304,7 +306,10 @@ static void RunFrame(int reset)
     f.motionScaleY = 1.0f / (float)g_height;
     f.depthInverted = 1;
     f.reset = reset;
-    f.intensity = 1.0f;
+    f.intensity = intensity;
+    f.jitterX = jitterX;
+    f.jitterY = jitterY;
+    f.reject = reject;
     int r = g_run(g_nr, &f);
     WaitIdle();
     if (r != 1) {
@@ -313,11 +318,78 @@ static void RunFrame(int reset)
     }
 }
 
-int main(int argc, char** argv)
+struct HarnessResources
+{
+    HMODULE dll = nullptr;
+    ID3D12Resource* colour = nullptr;
+    ID3D12Resource* depth = nullptr;
+    ID3D12Resource* motion = nullptr;
+};
+
+static HarnessResources CreateHarnessResources(const char* bridgePath, const char* root,
+    int reuse, uint32_t netW, uint32_t netH, int network,
+    const uint8_t* initialColour, const uint8_t* initialDepth,
+    const uint8_t* initialMotion, size_t rowBytes)
+{
+    HarnessResources resources = {};
+    InitD3D();
+    resources.colour = CreateTexture(DXGI_FORMAT_R8G8B8A8_UNORM,
+        D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    resources.depth = CreateTexture(DXGI_FORMAT_R32_FLOAT, D3D12_RESOURCE_FLAG_NONE);
+    resources.motion = CreateTexture(DXGI_FORMAT_R16G16_FLOAT, D3D12_RESOURCE_FLAG_NONE);
+    if (initialColour) {
+        UploadTexture(resources.colour, initialColour, rowBytes);
+        UploadTexture(resources.depth, initialDepth, rowBytes);
+        UploadTexture(resources.motion, initialMotion, rowBytes);
+    }
+    resources.dll = LoadBridge(bridgePath);
+    std::wstring wideRoot = Widen(root);
+    AcuNrConfig cfg = {};
+    cfg.size = sizeof(cfg);
+    cfg.root = wideRoot.c_str();
+    cfg.logPath = L"nr_bridge_test.log";
+    cfg.width = g_width;
+    cfg.height = g_height;
+    cfg.colour = resources.colour;
+    cfg.depth = resources.depth;
+    cfg.motion = resources.motion;
+    cfg.reuseEvery = reuse;
+    cfg.networkWidth = netW;
+    cfg.networkHeight = netH;
+    cfg.network = network;
+    g_nr = g_create(g_queue, &cfg);
+    if (!g_nr)
+        Fail("acu_nr_create returned null");
+    return resources;
+}
+
+static void UsageStatic()
+{
+    fprintf(stderr, "usage: nr_bridge_test <bridge.dll> <root> <in.rgba8> <w> <h> <out.rgba8>"
+        " [timed_frames=50] [reuse_every=0] [net=WxH]\n");
+}
+
+static void ReleaseResources(HMODULE dll, ID3D12Resource* colour, ID3D12Resource* depth,
+    ID3D12Resource* motion)
+{
+    g_destroy(g_nr);
+    g_nr = nullptr;
+    FreeLibrary(dll);
+    colour->Release();
+    depth->Release();
+    motion->Release();
+    g_fence->Release();
+    CloseHandle(g_fenceEvent);
+    g_list->Release();
+    g_alloc->Release();
+    g_queue->Release();
+    g_device->Release();
+}
+
+static int StaticMain(int argc, char** argv)
 {
     if (argc < 7 || argc > 10) {
-        fprintf(stderr, "usage: nr_bridge_test <bridge.dll> <root> <in.rgba8> <w> <h> <out.rgba8>"
-            " [timed_frames=50] [reuse_every=0] [net=WxH]\n");
+        UsageStatic();
         return 1;
     }
     g_width = (uint32_t)strtoul(argv[4], nullptr, 10);
@@ -338,52 +410,26 @@ int main(int argc, char** argv)
     std::vector<uint8_t> input = ReadFile(argv[3], px);
     std::vector<uint8_t> zeros(px, 0);
 
-    InitD3D();
-
-    // Same flags as the game side's D3D11-created textures opened on D3D12: colour UAV only.
-    ID3D12Resource* colour = CreateTexture(DXGI_FORMAT_R8G8B8A8_UNORM,
-        D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
-    ID3D12Resource* depth = CreateTexture(DXGI_FORMAT_R32_FLOAT, D3D12_RESOURCE_FLAG_NONE);
-    ID3D12Resource* motion = CreateTexture(DXGI_FORMAT_R16G16_FLOAT, D3D12_RESOURCE_FLAG_NONE);
-    UploadTexture(colour, input.data(), rowBytes);
-    UploadTexture(depth, zeros.data(), rowBytes);
-    UploadTexture(motion, zeros.data(), rowBytes);
-
-    HMODULE dll = LoadBridge(argv[1]);
-    std::wstring root = Widen(argv[2]);
-    AcuNrConfig cfg = {};
-    cfg.size = sizeof(cfg);
-    cfg.root = root.c_str();
-    cfg.logPath = L"nr_bridge_test.log";
-    cfg.width = g_width;
-    cfg.height = g_height;
-    cfg.colour = colour;
-    cfg.depth = depth;
-    cfg.motion = motion;
-    cfg.reuseEvery = reuse;
-    cfg.networkWidth = netW;
-    cfg.networkHeight = netH;
-    g_nr = g_create(g_queue, &cfg);
-    if (!g_nr)
-        Fail("acu_nr_create returned null");
+    HarnessResources resources = CreateHarnessResources(argv[1], argv[2], reuse, netW, netH, 0,
+        input.data(), zeros.data(), zeros.data(), rowBytes);
     WaitReady();
 
-    RunFrame(1);
+    RunFrame(1, 1.0f, 0.0f, 0.0f, 0.0f);
     auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
     while (std::chrono::steady_clock::now() < deadline) {
-        UploadTexture(colour, input.data(), rowBytes);
-        RunFrame(0);
+        UploadTexture(resources.colour, input.data(), rowBytes);
+        RunFrame(0, 1.0f, 0.0f, 0.0f, 0.0f);
     }
-    UploadTexture(colour, input.data(), rowBytes);
-    RunFrame(0);
+    UploadTexture(resources.colour, input.data(), rowBytes);
+    RunFrame(0, 1.0f, 0.0f, 0.0f, 0.0f);
     std::vector<uint8_t> out(px);
-    ReadbackTexture(colour, out.data(), rowBytes);
+    ReadbackTexture(resources.colour, out.data(), rowBytes);
     WriteFile(argv[6], out);
 
     double totalMs = 0.0;
     for (int i = 0; i < timed; i++) {
         auto t0 = std::chrono::steady_clock::now();
-        RunFrame(0);
+        RunFrame(0, 1.0f, 0.0f, 0.0f, 0.0f);
         auto t1 = std::chrono::steady_clock::now();
         totalMs += std::chrono::duration<double, std::milli>(t1 - t0).count();
     }
@@ -391,17 +437,331 @@ int main(int argc, char** argv)
     printf("%s\n", g_status(g_nr));
     fflush(stdout);
 
-    g_destroy(g_nr);
-    g_nr = nullptr;
-    FreeLibrary(dll);
-    colour->Release();
-    depth->Release();
-    motion->Release();
-    g_fence->Release();
-    CloseHandle(g_fenceEvent);
-    g_list->Release();
-    g_alloc->Release();
-    g_queue->Release();
-    g_device->Release();
+    ReleaseResources(resources.dll, resources.colour, resources.depth, resources.motion);
     return 0;
+}
+
+static void UsageSequence()
+{
+    fprintf(stderr, "usage: nr_bridge_test --seq <bridge.dll> <root> <dump_dir> <w> <h> <count>"
+        " <out_dir> [key=value ...]\n");
+}
+
+static bool ParseInt(const char* text, int& value)
+{
+    char* end = nullptr;
+    errno = 0;
+    long parsed = strtol(text, &end, 10);
+    if (errno != 0 || end == text || *end != '\0' || parsed < INT32_MIN || parsed > INT32_MAX)
+        return false;
+    value = (int)parsed;
+    return true;
+}
+
+static bool ParseFloat(const char* text, float& value)
+{
+    char* end = nullptr;
+    errno = 0;
+    float parsed = strtof(text, &end);
+    if (errno != 0 || end == text || *end != '\0' || !isfinite(parsed))
+        return false;
+    value = parsed;
+    return true;
+}
+
+static bool ParseNet(const char* text, uint32_t& width, uint32_t& height)
+{
+    unsigned int w = 0, h = 0;
+    char tail = 0;
+    if (sscanf(text, "%ux%u%c", &w, &h, &tail) != 2)
+        return false;
+    width = w;
+    height = h;
+    return true;
+}
+
+static std::string JoinPath(const char* dir, const char* name)
+{
+    std::string path(dir);
+    if (!path.empty() && path.back() != '\\' && path.back() != '/')
+        path.push_back('\\');
+    path += name;
+    return path;
+}
+
+static bool CreateOutputDir(const char* path)
+{
+    std::wstring w = Widen(path);
+    if (CreateDirectoryW(w.c_str(), nullptr))
+        return true;
+    DWORD error = GetLastError();
+    if (error == ERROR_ALREADY_EXISTS)
+        return (GetFileAttributesW(w.c_str()) & FILE_ATTRIBUTE_DIRECTORY) != 0;
+    return false;
+}
+
+static bool ReadJitter(const char* dumpDir, int count, std::vector<float>& jitterX,
+    std::vector<float>& jitterY)
+{
+    std::string path = JoinPath(dumpDir, "jitter.txt");
+    FILE* f = nullptr;
+    if (fopen_s(&f, path.c_str(), "r") != 0 || !f) {
+        fprintf(stderr, "error: missing jitter.txt\n");
+        return false;
+    }
+    jitterX.assign((size_t)count, 0.0f);
+    jitterY.assign((size_t)count, 0.0f);
+    std::vector<uint8_t> seen((size_t)count, 0);
+    int index = 0;
+    float x = 0.0f, y = 0.0f;
+    while (fscanf(f, "%d %f %f", &index, &x, &y) == 3) {
+        if (index < 0 || index >= count) {
+            fprintf(stderr, "error: jitter.txt line has bad frame index\n");
+            fclose(f);
+            return false;
+        }
+        if (seen[index]) {
+            fprintf(stderr, "error: jitter.txt duplicate frame index\n");
+            fclose(f);
+            return false;
+        }
+        if (!isfinite(x) || !isfinite(y)) {
+            fprintf(stderr, "error: jitter.txt has bad jitter value\n");
+            fclose(f);
+            return false;
+        }
+        seen[index] = 1;
+        jitterX[index] = x;
+        jitterY[index] = y;
+    }
+    fclose(f);
+    for (int i = 0; i < count; i++) {
+        if (!seen[i]) {
+            fprintf(stderr, "error: missing jitter.txt line for frame %d\n", i);
+            return false;
+        }
+    }
+    return true;
+}
+
+struct SequenceOptions
+{
+    int reuse = 0;
+    float reject = 1.0f;
+    float jit = 1.0f;
+    int frameMs = 24;
+    uint32_t netW = 0;
+    uint32_t netH = 0;
+    int network = 0;
+    float intensity = 1.0f;
+    bool seenReuse = false;
+    bool seenReject = false;
+    bool seenJit = false;
+    bool seenFrameMs = false;
+    bool seenNet = false;
+    bool seenNetwork = false;
+    bool seenIntensity = false;
+};
+
+static bool ParseReuseOption(const char* value, SequenceOptions& options)
+{
+    if (options.seenReuse || !ParseInt(value, options.reuse) || options.reuse < 0)
+        return false;
+    options.seenReuse = true;
+    return true;
+}
+
+static bool ParseRejectOption(const char* value, SequenceOptions& options)
+{
+    if (options.seenReject || !ParseFloat(value, options.reject) ||
+        options.reject < 0.0f || options.reject > 4.0f)
+        return false;
+    options.seenReject = true;
+    return true;
+}
+
+static bool ParseJitOption(const char* value, SequenceOptions& options)
+{
+    if (options.seenJit || !ParseFloat(value, options.jit))
+        return false;
+    options.seenJit = true;
+    return true;
+}
+
+static bool ParseFrameMsOption(const char* value, SequenceOptions& options)
+{
+    if (options.seenFrameMs || !ParseInt(value, options.frameMs) || options.frameMs < 0)
+        return false;
+    options.seenFrameMs = true;
+    return true;
+}
+
+static bool ParseNetOption(const char* value, SequenceOptions& options)
+{
+    if (options.seenNet || !ParseNet(value, options.netW, options.netH))
+        return false;
+    options.seenNet = true;
+    return true;
+}
+
+static bool ParseNetworkOption(const char* value, SequenceOptions& options)
+{
+    if (options.seenNetwork || !ParseInt(value, options.network) ||
+        (options.network != 0 && options.network != 1))
+        return false;
+    options.seenNetwork = true;
+    return true;
+}
+
+static bool ParseIntensityOption(const char* value, SequenceOptions& options)
+{
+    if (options.seenIntensity || !ParseFloat(value, options.intensity) ||
+        options.intensity < 0.0f || options.intensity > 2.0f)
+        return false;
+    options.seenIntensity = true;
+    return true;
+}
+
+static int ParseSequenceOptions(int argc, char** argv, int first, SequenceOptions& options)
+{
+    for (int i = first; i < argc; i++) {
+        char* eq = strchr(argv[i], '=');
+        if (!eq || eq == argv[i] || !eq[1]) {
+            fprintf(stderr, "usage: unknown or bad key=value option: %s\n", argv[i]);
+            return 1;
+        }
+        std::string key(argv[i], (size_t)(eq - argv[i]));
+        const char* value = eq + 1;
+        bool valid = false;
+        if (key == "reuse")
+            valid = ParseReuseOption(value, options);
+        else if (key == "reject")
+            valid = ParseRejectOption(value, options);
+        else if (key == "jit")
+            valid = ParseJitOption(value, options);
+        else if (key == "frame_ms")
+            valid = ParseFrameMsOption(value, options);
+        else if (key == "net")
+            valid = ParseNetOption(value, options);
+        else if (key == "network")
+            valid = ParseNetworkOption(value, options);
+        else if (key == "intensity")
+            valid = ParseIntensityOption(value, options);
+        else {
+            fprintf(stderr, "usage: unknown key: %s\n", key.c_str());
+            return 1;
+        }
+        if (!valid) {
+            fprintf(stderr, "usage: bad %s value\n", key.c_str());
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static bool ParseSequenceDimensions(char** argv, int& width, int& height, int& count)
+{
+    if (!ParseInt(argv[4], width) || !ParseInt(argv[5], height) || !ParseInt(argv[6], count) ||
+        width <= 0 || height <= 0 || count < 0) {
+        fprintf(stderr, "usage: bad width/height/count\n");
+        return false;
+    }
+    g_width = (uint32_t)width;
+    g_height = (uint32_t)height;
+    return true;
+}
+
+static void ReadSequenceFrame(const char* dumpDir, int index, size_t px,
+    std::vector<uint8_t>& input, std::vector<uint8_t>& motion, std::vector<uint8_t>& depth)
+{
+    char suffix[64];
+    snprintf(suffix, sizeof(suffix), "ACUUpscale-frame-in%d.raw", index);
+    input = ReadFile(JoinPath(dumpDir, suffix).c_str(), px);
+    snprintf(suffix, sizeof(suffix), "ACUUpscale-frame-motion%d.raw", index);
+    motion = ReadFile(JoinPath(dumpDir, suffix).c_str(), px);
+    snprintf(suffix, sizeof(suffix), "ACUUpscale-frame-depth%d.raw", index);
+    depth = ReadFile(JoinPath(dumpDir, suffix).c_str(), px);
+}
+
+static void UploadSequenceFrame(HarnessResources& resources, const std::vector<uint8_t>& input,
+    const std::vector<uint8_t>& motion, const std::vector<uint8_t>& depth, size_t rowBytes)
+{
+    UploadTexture(resources.colour, input.data(), rowBytes);
+    UploadTexture(resources.motion, motion.data(), rowBytes);
+    UploadTexture(resources.depth, depth.data(), rowBytes);
+}
+
+static void WriteSequenceOutput(const char* outDir, int index,
+    const std::vector<uint8_t>& output)
+{
+    char name[64];
+    snprintf(name, sizeof(name), "out%d.raw", index);
+    WriteFile(JoinPath(outDir, name).c_str(), output);
+}
+
+static void PrintSequenceFrame(int index, int frameMs,
+    std::chrono::steady_clock::time_point start)
+{
+    double elapsed = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - start).count();
+    if (elapsed < frameMs) {
+        DWORD sleepMs = (DWORD)ceil((double)frameMs - elapsed);
+        Sleep(sleepMs);
+    }
+    elapsed = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - start).count();
+    printf("seq %d %.1f\n", index, elapsed);
+    fflush(stdout);
+}
+
+static int SequenceMain(int argc, char** argv)
+{
+    if (argc < 8) {
+        UsageSequence();
+        return 1;
+    }
+    int width = 0, height = 0, count = 0;
+    if (!ParseSequenceDimensions(argv, width, height, count))
+        return 1;
+    SequenceOptions options;
+    if (ParseSequenceOptions(argc, argv, 8, options))
+        return 1;
+
+    std::vector<float> jitterX, jitterY;
+    if (!ReadJitter(argv[3], count, jitterX, jitterY))
+        return 1;
+    if (!CreateOutputDir(argv[7])) {
+        fprintf(stderr, "error: cannot create output directory: %s\n", argv[7]);
+        return 1;
+    }
+
+    size_t rowBytes = (size_t)g_width * 4;
+    size_t px = rowBytes * (size_t)g_height;
+    HarnessResources resources = CreateHarnessResources(argv[1], argv[2], options.reuse,
+        options.netW, options.netH, options.network, nullptr, nullptr, nullptr, 0);
+    WaitReady();
+    std::vector<uint8_t> out(px);
+    for (int i = 0; i < count; i++) {
+        auto start = std::chrono::steady_clock::now();
+        std::vector<uint8_t> input, motion, depth;
+        ReadSequenceFrame(argv[3], i, px, input, motion, depth);
+        UploadSequenceFrame(resources, input, motion, depth, rowBytes);
+        RunFrame(i == 0 ? 1 : 0, options.intensity, options.jit * jitterX[i],
+            options.jit * jitterY[i], options.reject);
+        ReadbackTexture(resources.colour, out.data(), rowBytes);
+        WriteSequenceOutput(argv[7], i, out);
+        PrintSequenceFrame(i, options.frameMs, start);
+    }
+
+    printf("%s\n", g_status(g_nr));
+    fflush(stdout);
+    ReleaseResources(resources.dll, resources.colour, resources.depth, resources.motion);
+    return 0;
+}
+
+int main(int argc, char** argv)
+{
+    if (argc >= 2 && strcmp(argv[1], "--seq") == 0)
+        return SequenceMain(argc - 1, argv + 1);
+    return StaticMain(argc, argv);
 }

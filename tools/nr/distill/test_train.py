@@ -10,7 +10,7 @@ import numpy as np
 import torch
 
 from tools.nr.distill import payload_codec, segments, trainable
-from tools.nr.distill.train import is_game_frame, load_init_params, next_best, parse_args, pick_frame, restore, snapshot, stop_requested, summarize_eval, train_step
+from tools.nr.distill.train import is_game_frame, load_init_params, lowpass_l1, next_best, parse_args, pick_frame, restore, snapshot, stop_requested, summarize_eval, train_step
 from tools.nr.small_from_ht import SMALL_FROM_HT
 from dlssnr import extract
 from dlssnr import io as dlssnr_io
@@ -371,6 +371,32 @@ def test_stop_requested():
     assert stop_requested(tmp)
 
 
+def test_lowpass_l1():
+    constant_student = torch.full((3, 16, 16), 0.25)
+    constant_teacher = torch.zeros((3, 16, 16))
+    got = lowpass_l1(constant_student, constant_teacher)
+    plain = (constant_student - constant_teacher).abs().mean()
+    assert abs(got.item() - 0.25) < 1e-6
+    assert abs(got.item() - plain.item()) < 1e-6
+
+    rows, cols = torch.meshgrid(torch.arange(16), torch.arange(16), indexing="ij")
+    checker = torch.where((rows + cols) % 2 == 0, 1.0, -1.0).expand(3, -1, -1)
+    plain = checker.abs().mean()
+    got = lowpass_l1(checker, torch.zeros((3, 16, 16)))
+    assert abs(got.item()) < 1e-6
+    assert abs(plain.item() - 1.0) < 1e-6
+
+    student = torch.full((3, 12, 20), -0.5)
+    got = lowpass_l1(student, torch.zeros((3, 12, 20)))
+    assert abs(got.item() - 0.5) < 1e-6
+
+
+def test_low_weight_arg():
+    base = ["--ht", "a", "--init", "b", "--frames", "c", "--out", "d", "--mode", "e2e", "--steps", "1"]
+    assert parse_args(base).low_weight == 0.0
+    assert parse_args(base + ["--low-weight", "2"]).low_weight == 2.0
+
+
 if __name__ == "__main__":
     test_segments_cover()
     print("segments_cover OK", flush=True)
@@ -392,6 +418,10 @@ if __name__ == "__main__":
     print("init_subset OK", flush=True)
     test_rel_weight_arg()
     print("rel_weight OK", flush=True)
+    test_lowpass_l1()
+    print("lowpass_l1 OK", flush=True)
+    test_low_weight_arg()
+    print("low_weight OK", flush=True)
     test_is_game_frame()
     print("is_game_frame OK", flush=True)
     test_pick_frame()

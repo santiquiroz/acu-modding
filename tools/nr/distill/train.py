@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 
 from tools.nr.distill import payload_codec, segments, trainable
 from dlssnr import io as dlssnr_io
@@ -51,6 +52,7 @@ def parse_args(argv=None):
     parser.add_argument("--resume", default=None)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--rel-weight", type=float, default=0.1)
+    parser.add_argument("--low-weight", type=float, default=0.0)
     parser.add_argument("--game-share", type=float, default=0.0)
     return parser.parse_args(argv)
 
@@ -159,6 +161,12 @@ def relative_l1(a, b):
     return (a - b).abs().mean() / (b.abs().mean() + 1e-6)
 
 
+def lowpass_l1(student, teacher, block=8):
+    diff = (student - teacher).unsqueeze(0)
+    pooled = F.avg_pool2d(diff, block, ceil_mode=True)
+    return pooled.abs().mean()
+
+
 def paired_loss(student_value, teacher_value):
     student_parts, teacher_parts = _elements(student_value), _elements(teacher_value)
     assert len(student_parts) == len(teacher_parts)
@@ -195,7 +203,7 @@ def local_forward(teacher, student, segs, keep, frame, device, controls):
 
 
 def e2e_forward(teacher, student, segs, keep, teacher_keep, teacher_last, frame, device, controls,
-                rel_weight):
+                rel_weight, low_weight):
     teacher_out, teacher_s = teacher_outputs(teacher, frame, device, controls, teacher_keep)
     net, build_s = rebuild_student(student, device)
     image = dlssnr_io.frame_to_tensor(frame, device, "small")
@@ -204,11 +212,14 @@ def e2e_forward(teacher, student, segs, keep, teacher_keep, teacher_last, frame,
     for seg in segs:
         trainable.run_range(net, outputs, seg.start, seg.stop, image, controls, True)
         prune(outputs, keep)
-    out_term = (_crop(_main(outputs[segs[-1].stop - 1])) - _crop(_main(teacher_out[teacher_last]))).abs().mean()
+    s = _crop(_main(outputs[segs[-1].stop - 1]))
+    t = _crop(_main(teacher_out[teacher_last]))
+    out_term = (s - t).abs().mean()
     rel = sum(paired_loss(outputs[seg.stop - 1], teacher_out[seg.last_teacher])
               for seg in segs if seg.trainable)
-    total = out_term + rel_weight * rel
-    terms = [float(out_term.detach()), float(rel.detach())]
+    low_term = lowpass_l1(s, t)
+    total = out_term + rel_weight * rel + low_weight * low_term
+    terms = [float(out_term.detach()), float(rel.detach()), float(low_term.detach())]
     return total, terms, build_s, teacher_s, time.perf_counter() - mark
 
 
@@ -407,6 +418,7 @@ def run(args):
     assert train_paths, "no training frames"
     assert args.eval_every >= 1, "--eval-every must be at least 1"
     assert args.rel_weight >= 0, "--rel-weight must be >= 0"
+    assert args.low_weight >= 0, "--low-weight must be >= 0"
     assert 0 <= args.game_share <= 1, "--game-share must be in [0, 1]"
     game_train = [p for p in train_paths if is_game_frame(p)]
     other_train = [p for p in train_paths if not is_game_frame(p)]
@@ -445,12 +457,12 @@ def run(args):
         teacher_last = len(teacher_plan) - 1
         keep = keep_e2e(segs)
         teacher_keep = {teacher_last} | {seg.last_teacher for seg in segs if seg.trainable}
-        columns = ["step", "loss", "out_l1", "seg_rel", "lr", "grad_norm", "skipped",
+        columns = ["step", "loss", "out_l1", "seg_rel", "low_l1", "lr", "grad_norm", "skipped",
                    "rollbacks", "scale", "build_s", "teacher_s", "student_s"]
 
         def forward_fn(frame):
             return e2e_forward(teacher, student, segs, keep, teacher_keep, teacher_last,
-                               frame, device, controls, args.rel_weight)
+                               frame, device, controls, args.rel_weight, args.low_weight)
     start_csv(out / "train.csv", columns, args.resume is not None)
     start_csv(out / "eval.csv", ["step", "psnr", "psnr_game", "edit_corr", "secs"],
               args.resume is not None)

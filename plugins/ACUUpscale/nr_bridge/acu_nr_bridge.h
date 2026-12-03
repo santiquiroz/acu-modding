@@ -55,6 +55,7 @@ typedef struct AcuNrFrame
     float jitterX;
     float jitterY; /* render pixels this frame's scene was jittered by: content moved +x right, +y down */
     float reject; /* history rejection tolerance: 0 off, 1 default, larger keeps more of the edit where content changed */
+    float temporal; /* edit accumulator history weight: 0 off (previous behaviour), up to 0.9 */
 } AcuNrFrame;
 
 /* Returns at once; null only when the arguments are unusable. The device, the textures' import and the network are

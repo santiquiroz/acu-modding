@@ -38,6 +38,7 @@ struct Frame
     float neuralIntensity = 1.0f;
     bool neuralSmall = false;
     float neuralReject = 1.0f;
+    float neuralTemporal = 0.67f;
     float nrJitterX = 0.0f;
     float nrJitterY = 0.0f;  // render pixels the scene was jittered by, times the nr_jit knob
     int providerMajor = 4;

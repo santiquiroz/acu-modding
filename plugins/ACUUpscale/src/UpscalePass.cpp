@@ -105,6 +105,7 @@ struct Options
     bool neuralSmall = false;
     float neuralJitter = 1.0f;
     float neuralReject = 1.0f;
+    float neuralTemporal = 0.67f;
     float uiGain = 64.0f;
     bool uiMask = false;
     int providerMajor = 4;
@@ -626,6 +627,7 @@ FsrBridge::Frame BuildFrame(PixelOffset jitter, const Options& options)
     frame.nrJitterX = jitter.x * options.neuralJitter;
     frame.nrJitterY = jitter.y * options.neuralJitter;
     frame.neuralReject = options.neuralReject;
+    frame.neuralTemporal = options.neuralTemporal;
     return frame;
 }
 
@@ -829,6 +831,7 @@ std::optional<Options> ReadControlFile()
     options.neuralSmall = words.count("nr_small") > 0;
     options.neuralJitter = FloatOption(words, "nr_jit=", -2.0f, 2.0f, 1.0f);
     options.neuralReject = FloatOption(words, "nr_rej=", 0.0f, 4.0f, 1.0f);
+    options.neuralTemporal = FloatOption(words, "nr_tmp=", 0.0f, 0.9f, 0.67f);
     options.uiGain = FloatOption(words, "ui_gain=", 0.0f, 1024.0f, 64.0f);
     options.uiMask = words.count("uimask") > 0;
     options.providerMajor = words.count("fsr3") ? 3 : 4;
@@ -853,6 +856,7 @@ std::string Describe(const Options& options)
         + (options.neural ? " nr-intensity " + std::to_string(options.neuralIntensity) : "")
         + (options.neural ? " nr-jitter " + std::to_string(options.neuralJitter) : "")
         + (options.neural ? " nr-reject " + std::to_string(options.neuralReject) : "")
+        + (options.neural ? " nr-temporal " + std::to_string(options.neuralTemporal) : "")
         + (options.uiGain != 64.0f ? " ui-gain " + std::to_string(options.uiGain) : "") + (options.uiMask ? " ui-mask" : "")
         + (options.providerMajor == 3 ? " fsr3" : "") + (options.fsrDebug ? " fsr-debug" : "");
 }
@@ -894,6 +898,7 @@ void PollControlFile()
         || options.neural != g_options.neural || options.neuralReuse != g_options.neuralReuse
         || options.neuralIntensity != g_options.neuralIntensity || options.neuralSmall != g_options.neuralSmall
         || options.neuralJitter != g_options.neuralJitter || options.neuralReject != g_options.neuralReject
+        || options.neuralTemporal != g_options.neuralTemporal
         || options.uiGain != g_options.uiGain || options.uiMask != g_options.uiMask
         || options.providerMajor != g_options.providerMajor || options.fsrDebug != g_options.fsrDebug;
     if (changed)
@@ -908,7 +913,7 @@ bool IsMenuWord(const std::string& word)
 {
     return word == "on" || word == "nr" || word == "nr_small" || word.rfind("sharp=", 0) == 0
         || word.rfind("nr_reuse=", 0) == 0 || word.rfind("nr_int=", 0) == 0
-        || word.rfind("nr_rej=", 0) == 0;
+        || word.rfind("nr_rej=", 0) == 0 || word.rfind("nr_tmp=", 0) == 0;
 }
 
 struct MenuChoice
@@ -920,6 +925,7 @@ struct MenuChoice
     float neuralIntensity;
     bool neuralSmall;
     float neuralReject;
+    float neuralTemporal;
 };
 
 // The menu writes the same control file the test tools use; only its own words are replaced, the rest are kept.
@@ -946,7 +952,8 @@ void WriteControlFile(const MenuChoice& choice)
     }
     std::ofstream(path) << "on" << kept.str() << " sharp=" << choice.sharpness << (choice.neural ? " nr" : "")
                         << (choice.neural && choice.neuralSmall ? " nr_small" : "") << " nr_reuse=" << choice.neuralReuse
-                        << " nr_int=" << choice.neuralIntensity << " nr_rej=" << choice.neuralReject;
+                        << " nr_int=" << choice.neuralIntensity << " nr_rej=" << choice.neuralReject
+                        << " nr_tmp=" << choice.neuralTemporal;
     g_framesUntilPoll = 0;
 }
 
@@ -1051,9 +1058,11 @@ void DrawMenu()
     const bool intensityReleased = DrawHeldSlider("Intensidad NR", intensity, options.neuralIntensity, 0.0f, 2.0f) && enabled;
     static HeldSlider reject{1.0f};
     const bool rejectReleased = DrawHeldSlider("Rechazo de fantasmas NR", reject, options.neuralReject, 0.0f, 4.0f) && enabled;
-    if (toggled || sharpReleased || neuralToggled || smallToggled || reuseReleased || intensityReleased || rejectReleased)
+    static HeldSlider temporal{0.67f};
+    const bool temporalReleased = DrawHeldSlider("Estabilidad temporal NR", temporal, options.neuralTemporal, 0.0f, 0.9f) && enabled;
+    if (toggled || sharpReleased || neuralToggled || smallToggled || reuseReleased || intensityReleased || rejectReleased || temporalReleased)
     {
-        WriteControlFile({enabled, sharpness.value, neural, reuse <= 1 ? 0 : reuse, intensity.value, smallNet, reject.value});
+        WriteControlFile({enabled, sharpness.value, neural, reuse <= 1 ? 0 : reuse, intensity.value, smallNet, reject.value, temporal.value});
     }
     ImGui::TextWrapped("%s", "Requiere Anti-Aliasing apagado en las opciones gráficas del juego.");
     ImGui::TextUnformatted(FsrBridge::Status().c_str());

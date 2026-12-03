@@ -298,7 +298,7 @@ static void WaitReady()
     exit(4);
 }
 
-static void RunFrame(int reset, float intensity, float jitterX, float jitterY, float reject)
+static void RunFrame(int reset, float intensity, float jitterX, float jitterY, float reject, float temporal)
 {
     AcuNrFrame f = {};
     f.size = sizeof(f);
@@ -310,6 +310,7 @@ static void RunFrame(int reset, float intensity, float jitterX, float jitterY, f
     f.jitterX = jitterX;
     f.jitterY = jitterY;
     f.reject = reject;
+    f.temporal = temporal;
     int r = g_run(g_nr, &f);
     WaitIdle();
     if (r != 1) {
@@ -414,14 +415,14 @@ static int StaticMain(int argc, char** argv)
         input.data(), zeros.data(), zeros.data(), rowBytes);
     WaitReady();
 
-    RunFrame(1, 1.0f, 0.0f, 0.0f, 0.0f);
+    RunFrame(1, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f);
     auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
     while (std::chrono::steady_clock::now() < deadline) {
         UploadTexture(resources.colour, input.data(), rowBytes);
-        RunFrame(0, 1.0f, 0.0f, 0.0f, 0.0f);
+        RunFrame(0, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f);
     }
     UploadTexture(resources.colour, input.data(), rowBytes);
-    RunFrame(0, 1.0f, 0.0f, 0.0f, 0.0f);
+    RunFrame(0, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f);
     std::vector<uint8_t> out(px);
     ReadbackTexture(resources.colour, out.data(), rowBytes);
     WriteFile(argv[6], out);
@@ -429,7 +430,7 @@ static int StaticMain(int argc, char** argv)
     double totalMs = 0.0;
     for (int i = 0; i < timed; i++) {
         auto t0 = std::chrono::steady_clock::now();
-        RunFrame(0, 1.0f, 0.0f, 0.0f, 0.0f);
+        RunFrame(0, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f);
         auto t1 = std::chrono::steady_clock::now();
         totalMs += std::chrono::duration<double, std::milli>(t1 - t0).count();
     }
@@ -548,6 +549,7 @@ struct SequenceOptions
 {
     int reuse = 0;
     float reject = 1.0f;
+    float temporal = 0.0f;
     float jit = 1.0f;
     int frameMs = 24;
     uint32_t netW = 0;
@@ -556,6 +558,7 @@ struct SequenceOptions
     float intensity = 1.0f;
     bool seenReuse = false;
     bool seenReject = false;
+    bool seenTemporal = false;
     bool seenJit = false;
     bool seenFrameMs = false;
     bool seenNet = false;
@@ -577,6 +580,15 @@ static bool ParseRejectOption(const char* value, SequenceOptions& options)
         options.reject < 0.0f || options.reject > 4.0f)
         return false;
     options.seenReject = true;
+    return true;
+}
+
+static bool ParseTemporalOption(const char* value, SequenceOptions& options)
+{
+    if (options.seenTemporal || !ParseFloat(value, options.temporal) ||
+        options.temporal < 0.0f || options.temporal > 0.9f)
+        return false;
+    options.seenTemporal = true;
     return true;
 }
 
@@ -637,6 +649,8 @@ static int ParseSequenceOptions(int argc, char** argv, int first, SequenceOption
             valid = ParseReuseOption(value, options);
         else if (key == "reject")
             valid = ParseRejectOption(value, options);
+        else if (key == "temporal")
+            valid = ParseTemporalOption(value, options);
         else if (key == "jit")
             valid = ParseJitOption(value, options);
         else if (key == "frame_ms")
@@ -747,7 +761,7 @@ static int SequenceMain(int argc, char** argv)
         ReadSequenceFrame(argv[3], i, px, input, motion, depth);
         UploadSequenceFrame(resources, input, motion, depth, rowBytes);
         RunFrame(i == 0 ? 1 : 0, options.intensity, options.jit * jitterX[i],
-            options.jit * jitterY[i], options.reject);
+            options.jit * jitterY[i], options.reject, options.temporal);
         ReadbackTexture(resources.colour, out.data(), rowBytes);
         WriteSequenceOutput(argv[7], i, out);
         PrintSequenceFrame(i, options.frameMs, start);

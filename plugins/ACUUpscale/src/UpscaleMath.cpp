@@ -170,6 +170,34 @@ std::optional<std::array<double, 16>> InvertDouble(const std::array<double, 16>&
 }
 }
 
+int ParseFrameDumpCount(const std::string& text)
+{
+    size_t begin = 0;
+    while (begin < text.size() && IsWhitespace(text[begin]))
+    {
+        ++begin;
+    }
+    size_t end = text.size();
+    while (end > begin && IsWhitespace(text[end - 1]))
+    {
+        --end;
+    }
+    if (end == begin || end - begin > 3)
+    {
+        return 0;
+    }
+    int value = 0;
+    for (size_t position = begin; position < end; ++position)
+    {
+        if (text[position] < '0' || text[position] > '9')
+        {
+            return 0;
+        }
+        value = value * 10 + text[position] - '0';
+    }
+    return value >= 1 && value <= 240 ? value : 0;
+}
+
 std::optional<PixelOffset> ParseJitterSpec(std::string_view text)
 {
     size_t position = 0;

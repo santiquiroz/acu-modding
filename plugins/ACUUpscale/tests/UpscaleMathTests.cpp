@@ -7,6 +7,7 @@
 #include <cstring>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace
@@ -596,6 +597,33 @@ bool IsFull(const std::optional<ViewportRect>& result, unsigned width, unsigned 
         && Near(result->height, static_cast<float>(height));
 }
 
+int TestFrameDumpCount()
+{
+    constexpr std::pair<std::string_view, int> cases[]{
+        {"", 0},
+        {"   ", 0},
+        {"60", 60},
+        {" 60\r\n", 60},
+        {"\t7\n", 7},
+        {"0", 0},
+        {"240", 240},
+        {"241", 0},
+        {"1000", 0},
+        {"-5", 0},
+        {"abc", 0},
+        {"12x", 0},
+        {"1 2", 0},
+    };
+    for (const auto& [text, expected] : cases)
+    {
+        if (ParseFrameDumpCount(std::string(text)) != expected)
+        {
+            return Fail("frame dump count");
+        }
+    }
+    return 0;
+}
+
 int TestWidenCentralStrip()
 {
     if (!IsFull(WidenCentralStrip(ViewportRect{853.333f, 0.0f, 853.333f, 1440.0f}, 2560, 1440), 2560, 1440))
@@ -640,7 +668,7 @@ int TestWidenCentralStrip()
 
 int main()
 {
-    if (TestParse() || TestKindMask() || TestHalton() || TestNeedsComposite() || TestRenderScaleTarget() || TestMatrices() || TestCurrentToPreviousStatic() || TestCurrentToPreviousMove() || TestProvider() || TestChangedWords() || TestSceneCommand() || TestCameraCut() || TestWidenCentralStrip())
+    if (TestParse() || TestKindMask() || TestHalton() || TestNeedsComposite() || TestRenderScaleTarget() || TestMatrices() || TestCurrentToPreviousStatic() || TestCurrentToPreviousMove() || TestProvider() || TestChangedWords() || TestSceneCommand() || TestCameraCut() || TestFrameDumpCount() || TestWidenCentralStrip())
     {
         return 1;
     }

@@ -19,6 +19,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <mutex>
 #include <set>
 #include <sstream>
@@ -859,12 +860,25 @@ std::string Describe(const Options& options)
 void PollFrameDumpTrigger()
 {
     const std::filesystem::path trigger = AbsolutePathInThisDLLDirectory(kFrameDumpTrigger);
+    std::string content;
+    std::ifstream triggerFile(trigger, std::ios::binary);
+    if (triggerFile)
+    {
+        content.assign(std::istreambuf_iterator<char>(triggerFile), std::istreambuf_iterator<char>());
+        if (triggerFile.bad())
+        {
+            content.clear();
+        }
+        // An open handle blocks the delete below on Windows.
+        triggerFile.close();
+    }
     std::error_code error;
     if (std::filesystem::remove(trigger, error))
     {
-        g_pass.frameDumpsLeft = kFrameDumpFrames;
+        const int asked = ParseFrameDumpCount(content);
+        g_pass.frameDumpsLeft = asked > 0 ? asked : kFrameDumpFrames;
         g_pass.frameDumpIndex = 0;
-        Log("upscale: dumping the next " + std::to_string(kFrameDumpFrames) + " frames");
+        Log("upscale: dumping the next " + std::to_string(g_pass.frameDumpsLeft) + " frames");
     }
 }
 

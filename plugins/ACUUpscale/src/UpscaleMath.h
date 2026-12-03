@@ -11,6 +11,7 @@
 
 struct PixelOffset { float x; float y; };
 
+int ParseFrameDumpCount(const std::string& text);
 std::optional<PixelOffset> ParseJitterSpec(std::string_view text);
 uint32_t ExtractKindMask(std::string& text);
 

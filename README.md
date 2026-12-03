@@ -133,7 +133,7 @@ Hecho:
 - [x] Menú y videos a pantalla completa en modo sin bordes.
 - [x] Rechazo de historial del filtro neural, validado en partida caminando y girando la cámara entre la multitud.
 - [x] `nr_rej` en el menú (Insert).
-- [x] Estabilidad temporal del filtro neural (`nr_tmp`): sobre una secuencia real con la cámara en movimiento, la vibración que agrega el filtro baja 77 % y el fantasma 32 % ([detalle](docs/notas-tecnicas.md#plugin-acuupscale-fsr-41)).
+- [x] Estabilidad temporal del filtro neural (`nr_tmp`): sobre una secuencia real con la cámara en movimiento, la vibración que agrega el filtro baja 77 % y el fantasma 32 %; validado en el juego (85 % y 30 % sobre una secuencia nueva) a un costo de ~0.3 ms por cuadro ([detalle](docs/notas-tecnicas.md#plugin-acuupscale-fsr-41)).
 - [x] ACUHardcore (dificultad, crash de arranque en AMD, ventana sin bordes).
 - [x] Preset ACU-Fotorrealista probado de día, de noche, con lluvia y en interiores.
 

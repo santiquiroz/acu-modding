@@ -68,6 +68,36 @@ Trampas de la prueba:
 - Teletransportarse dentro de un edificio que no tiene interior o caer al Sena desincroniza al jugador. Bajar en vertical desde el tejado no lleva a ningún interior.
 - En la galería de la nave hay un objeto de misión ("Idcirco problemata"): el primer teleport lo recogió.
 
+## Cargas y streaming (2026-12-03)
+
+Dos corridas con `tools/acu-load-sampler.ps1` (cada 250 ms) y la configuración del usuario (FSR + frame generation + NR). Juego en un arreglo RAID de SSD de AMD. Resumen por fase con `tools/acu-load-report.py`; los datos quedan en `%LOCALAPPDATA%\acu-modding\load-measure\<fecha>\`. En la primera corrida el juego seguía en el menú durante los teleports, así que los teleports salen solo de la segunda.
+
+| Tramo | Corrida 1 | Corrida 2 |
+|---|---|---|
+| Lanzar (`uplay://`) → proceso | 4.3 s | 2.9 s |
+| Proceso → ventana | 15.7 s | 9.5 s |
+| Ventana → plugin de ACUFixes cargado | 16.1 s, 944 MB leídos | 13.2 s, 944 MB leídos |
+| Plugin → primera respuesta del plugin en el menú | 5.8 s | 7.2 s |
+
+Carga de la partida (Continuar → jugador en el mundo, corrida 2):
+- Lee 1.74 GB en ~7 s, desde el primer byte hasta el 99 %: unos 250 MB/s de media y 354 MB/s de pico, con 4 a 5.5 núcleos ocupados.
+- Después pasan ~10 s sin lecturas, con CPU y GPU ocupadas, hasta que aparece el jugador (la marca tiene ±2 s de error porque se consulta cada 2 s).
+- La memoria de trabajo pasa de 1.95 GB en el menú a 3.8 GB en partida.
+
+Teleports en partida con `ACUUpscale-scene.txt` (`pos`), corrida 2:
+
+| Salto | Leído | 50 % / 90 % de los bytes | Ritmo |
+|---|---|---|---|
+| Tejado de inicio → Bastilla | 548 MB | 4.7 s / 6.5 s | 110-140 MB/s |
+| Bastilla → nave de Notre-Dame | 649 MB | 4.0 s / 8.2 s | 15-100 MB/s |
+| Nave → tejado de inicio | 163 MB | 2.1 s / 5.8 s | hasta 95 MB/s |
+
+Qué dicen los números:
+- El disco no es el límite. El pico es de 354 MB/s; un SSD da varias veces eso. Lo que manda es la CPU: mientras lee, hay un hilo al 100 % y 4-5 núcleos ocupados. En partida el streaming va a 15-140 MB/s y el juego sigue jugable: lo frena la CPU o el propio motor, no el disco.
+- El hilo más ocupado está al ~100 % siempre: en el menú, en la carga y en partida. ACU queda limitado por un hilo de CPU, incluso en el menú (58 fps).
+- DirectStorage no sirve acá. El motor tendría que llamarlo y los paquetes tendrían que estar recomprimidos en GDeflate o Zstd. Aun así, solo acortaría los ~7 s de lectura, no los ~10 s que vienen después sin lecturas.
+- Idea sin probar: durante la carga la GPU sigue al 80-90 %, o sea que el juego sigue dibujando a todo ritmo. Si ese hilo es el que satura, limitar los fps en la pantalla de carga liberaría CPU para cargar.
+
 ## Mods de Nexus (2026-11-28)
 
 Descargados con la sesión del usuario a `downloads\nexus\<id>-<nombre>\` (fuera de git). Asset Overrides carga mods de AnvilToolkit (`.data`) en tiempo de ejecución, sin reempaquetar los `.forge`: cada mod va en `ACUFixes\plugins\AssetOverrides\<Mod>\Datapacks\`, y el orden está en `AssetOverrides\load_order.json` (`[{"Name": "<carpeta>", "Enable": true}]`, formato leído del código en NameTaken3125/AssetOverrides-ACUnity). `AssetOverrides-config.json` con `enableOnStartup: true`. También se ve y cambia en Insert → AssetOverrides.dll.
@@ -198,6 +228,10 @@ Todo con `pwsh` (PowerShell 7). Las capturas usan Windows.Graphics.Capture (venv
 - `tools/acu-fsr-jitter-check.ps1 [-Modes "<fsr>|<jitter>", ...]`: con el juego abierto, compara modos de FSR (fps, nitidez y estabilidad entre capturas).
 - `tools/fsr-frame-dump.py <dir> <ancho> <alto> [--png]`: lee el volcado (`ACUUpscale-dumpframe.txt` lo dispara): diferencia entrada/salida, energía de bordes, alfa, error de reproyección con y sin vectores, y corrimiento medido por correlación de fase contra el vector medio. `--selftest` prueba el analizador.
 - `tools/img-shift.py <a.png> <b.png> x y ancho alto`: corrimiento entre dos capturas por correlación de fase en ese recuadro. `--bands <png>`: ancho de la franja negra de cada borde.
+- `tools/acu-load-sampler.ps1 -OutCsv <csv> [-StopFile <f>] [-IntervalMs 250] [-ProcessName ACU]`: cada 250 ms anota lectura lógica del proceso (`GetProcessIoCounters`), lectura física del disco (toda la máquina), CPU por hilo, memoria y % de GPU 3D/cómputo. Sirve para otro juego con `-ProcessName`.
+- `tools/acu-load-report.py phases <dir>` / `series <dir> <desde> <hasta>`: resume `samples.csv` contra las marcas de `events.csv` (una línea `unix_ms,nombre` por fase): por fase, o segundo a segundo con el momento en que se leyó el 50/90/99 % de los bytes. `--selftest` prueba el cálculo.
+- `tools/acu-input-guard.ps1 -FlagFile <f> [-CloseAcu]`: hooks de teclado y mouse de bajo nivel; ignora el input sintético (bandera "injected") y, ante input real, escribe la bandera y cierra solo ACU. Probado en campo el 2026-12-03: un movimiento de mouse del usuario cerró el juego en medio de una corrida.
+- `tools/test-load-tools.ps1`: prueba del muestreador y del guardián.
 - `tools/tests/`: `parse-check.ps1` (sintaxis de todos los scripts) e `ini-file-check.ps1`.
 - `docs/RE-MAP-hardcore.md`: direcciones y estructuras usadas por el plugin.
 

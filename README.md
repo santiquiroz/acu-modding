@@ -73,6 +73,8 @@ Con resolución interna escalada a 2560x1440 (medido 2026-11-30):
 
 El rechazo de historial no cuesta fps: a 1760x990, en el mismo punto y alternando cuatro rondas, la mediana fue 42.2 con `nr_rej=1` y 41.8 con `nr_rej=0` (47.4 sin NR, 69.7 sin FSR; 2026-12-02). La red destilada (`nr_small`) da 44.6 fps contra 42.1 con la original: 13.0 contra unos 21 ms de GPU por job (2026-12-03).
 
+Cargas (2026-12-03): Continuar lee 1.74 GB en ~7 s, con un hilo de CPU al 100 % y el disco muy por debajo de su techo, y pasan otros ~10 s sin lecturas hasta tener el control. Un teleport por París trae 160-650 MB, el 90 % en 6-8 s, sin cortar el juego. Detalle en [Cargas y streaming](docs/notas-tecnicas.md#cargas-y-streaming-2026-12-03).
+
 El resto de las mediciones (AA nativo contra MSAA 4x, ReShade por escena y DXVK) está en [docs/notas-tecnicas.md](docs/notas-tecnicas.md).
 
 ## Requisitos y compilación

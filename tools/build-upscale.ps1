@@ -1,7 +1,7 @@
 param([switch]$Deploy)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
-$buildTools = 'C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools'
+$buildTools = & "$PSScriptRoot\find-vs.ps1"
 & "$buildTools\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
 
 $testsOut = Join-Path $root 'build\tests'
@@ -60,8 +60,8 @@ if ($Deploy) {
     $plugins = 'C:\Program Files (x86)\Ubisoft\Ubisoft Game Launcher\games\Assassin''s Creed Unity\ACUFixes\plugins'
     Copy-Item $dll $plugins -Force
     Write-Output "DEPLOYED $plugins\ACUUpscale.dll"
-    # FidelityFX runtime DLLs are not in the repo (third_party/fidelityfx-sdk-2.3.0/README.md); copy them from a local SDK build.
-    $ffxDir = if ($env:ACU_FFX_DLL_DIR) { $env:ACU_FFX_DLL_DIR } else { 'C:\personal\gow2-recomp\out\build\release' }
+    # Signed DLLs from FidelityFX SDK v2.3.0 (Kits\FidelityFX\signedbin), see docs/compilar.md.
+    $ffxDir = if ($env:ACU_FFX_DLL_DIR) { $env:ACU_FFX_DLL_DIR } else { Join-Path $root 'third_party\downloads\ffx-sdk\Kits\FidelityFX\signedbin' }
     # Subfolder: the ACUFixes loader lists every DLL in plugins\ as a loadable plugin.
     $ffxTarget = Join-Path $plugins 'ACUUpscale-fidelityfx'
     New-Item -ItemType Directory -Force $ffxTarget | Out-Null

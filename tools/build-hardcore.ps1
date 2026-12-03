@@ -1,7 +1,7 @@
 param([switch]$Deploy)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
-$buildTools = 'C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools'
+$buildTools = & "$PSScriptRoot\find-vs.ps1"
 & "$buildTools\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation | Out-Null
 
 $testsOut = Join-Path $root 'build\tests'

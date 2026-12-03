@@ -80,17 +80,13 @@ El resto de las mediciones (AA nativo contra MSAA 4x, ReShade por escena y DXVK)
 - Juego: Assassin's Creed Unity 1.5.0 (Ubisoft Connect, DX11), con Anti-Aliasing desactivado (`AntiAliasingMode=0`) para ACUUpscale.
 - Windows con PowerShell 7 (`pwsh`) y ACUFixes 0.9.3 como cargador de plugins.
 - GPU usada: AMD Radeon RX 7800 XT (el filtro neural requiere Vulkan en RDNA3).
-- Compiladores y herramientas usados por los scripts:
-  - Visual Studio BuildTools 2026 (`C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools`, toolset `v145`, `MSBuild.exe` y `cl.exe` x64).
-  - Para el puente neural: Python (`%LOCALAPPDATA%\acu-modding\venv\Scripts\python.exe`), `g++` de WinLibs MinGW (UCRT) en el `PATH` y `glslang.exe` en `third_party\DLSSNR-RDNA3\toolchain\glslang\bin\glslang.exe`.
-- Dependencias externas (no incluidas en el repo):
-  - **ACUFixes**: clonar en `src\ACUFixes` (HEAD) para las librerías de CommonLibACU y crear un worktree del tag `v0.9.3` en `src\ACUFixes-v0.9.3` (`git -C src\ACUFixes worktree add ..\ACUFixes-v0.9.3 v0.9.3`) para `Common_PluginSide` (API `0.9.3.0`). Compilar sus librerías con `MSBuild.exe <proj> -p:Configuration=Release -p:Platform=x64 -p:PlatformToolset=v145 -p:SolutionDir=<ruta>` hacia `build\x64\Release\*.lib` (ver [docs/RE-MAP-hardcore.md](docs/RE-MAP-hardcore.md)).
-  - **FidelityFX SDK**: las DLL de ejecución (`amd_fidelityfx_loader_dx12.dll`, `amd_fidelityfx_upscaler_dx12.dll`, `amd_fidelityfx_dx12.dll`, `amd_fidelityfx_framegeneration_dx12.dll`) se toman de `ACU_FFX_DLL_DIR` o de una compilación local del SDK al desplegar.
-  - **DLSSNR-RDNA3**: clonado en `third_party\DLSSNR-RDNA3` (`tools/nr/build_nr_bridge.py` aplica `tools/nr/nrvk-host.patch`).
+- Herramientas: Git, PowerShell 7, Visual Studio BuildTools 2026 (toolset `v145`), WinLibs MinGW (UCRT) y Python 3.12. Dependencias externas que no vienen en el repo: ACUFixes (HEAD y el tag `v0.9.3`), DLSSNR-RDNA3, Vulkan-Headers, glslang y las DLL firmadas de FidelityFX SDK v2.3.0.
+- Guía completa desde un Windows nuevo, con versiones y comandos: [docs/compilar.md](docs/compilar.md). Desde un clon limpio, todo compila en unos 2.5 minutos.
 
 Comandos de compilación desde la raíz del repo:
 
 ```powershell
+pwsh -File tools\build-acufixes-libs.ps1
 pwsh -File tools\build-hardcore.ps1 [-Deploy]
 pwsh -File tools\build-upscale.ps1 [-Deploy]
 %LOCALAPPDATA%\acu-modding\venv\Scripts\python.exe -I tools\nr\build_nr_bridge.py [--test]

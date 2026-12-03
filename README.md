@@ -115,7 +115,7 @@ El menú de ACUFixes (`Insert` → `ACUUpscale.dll`) escribe `ACUFixes\plugins\A
 | `nr_reuse=<N>` | Lanza como mucho un job neural cada N cuadros (`0`/`1` lanza apenas termina el anterior) | `3` en la config instalada |
 | `nr_int=<0..2>` | Escala la fuerza del delta del filtro neural | `1` |
 | `nr_jit=<x>` | Compensa el jitter al reutilizar el resultado neural (`0` apagado, `-1` invertido) | `1` |
-| `nr_rej=<0..4>` | Rechazo de historial por vecindad 3x3 para evitar fantasmas (`0` apagado) | `1` |
+| `nr_rej=<0..4>` | Rechazo de historial por vecindad 3x3 para evitar fantasmas (`0` apagado); también en el menú como "Rechazo de fantasmas NR" | `1` |
 | `nr_small` | Usa la red destilada pequeña (`%LOCALAPPDATA%\acu-modding\nr\inst\dlssnr-amd\dlssnr-small.bin`) | Apagado (usa la red original) |
 | `ui_gain=<x>` | Ganancia de la máscara de UI (`0` aplica FSR a toda la imagen, UI incluida) | `64` |
 | `uimask` | Muestra la máscara de UI en gris en vez de la imagen | Apagado |
@@ -133,6 +133,7 @@ Hecho:
 - [x] Reinicio en cortes de cámara.
 - [x] Menú y videos a pantalla completa en modo sin bordes.
 - [x] Rechazo de historial del filtro neural, validado en partida caminando y girando la cámara entre la multitud.
+- [x] `nr_rej` en el menú (Insert).
 - [x] ACUHardcore (dificultad, crash de arranque en AMD, ventana sin bordes).
 - [x] Preset ACU-Fotorrealista probado de día, de noche, con lluvia y en interiores.
 
@@ -140,12 +141,13 @@ Próximo:
 - [ ] Validar el rechazo de historial en cinemáticas reales.
 - [ ] Publicar binarios: con permiso del autor de ACUFixes o reescribiendo los headers de CommonLibACU que usan los plugins.
 - [ ] Guía de compilación probada en una máquina limpia y script de instalación de un paso.
-- [ ] Vectores de movimiento por objeto (personajes, multitudes, ropa) para FSR, el filtro neural y el frame generation; hoy solo hay movimiento de cámara.
 - [ ] Bajar el costo del filtro neural (hoy ~1.4 ms por cuadro más ~4.8 ms de GPU por job) siguiendo la destilación.
 - [ ] Probar en RDNA4 (Radeon AI PRO R9700) con la ruta FP8 del port original.
-- [ ] `nr_rej` en el menú (Insert).
 - [ ] DXVK junto con ACUUpscale (hoy no conviven).
 - [ ] ACUHardcore: probar en partida el efecto en combate y sigilo.
+
+En pausa:
+- [ ] Vectores de movimiento por objeto (personajes, multitudes, ropa). ACU solo da movimiento de cámara. Medido el 2026-12-02 con Arno caminando y la cámara girando: FSR 4, con y sin frame generation, no deja estelas ni bordes dobles, y los fantasmas del filtro neural los quita `nr_rej`. Reconstruir los vectores por objeto exige seguir las matrices de huesos de cada personaje cuadro a cuadro; se retoma solo si aparece un artefacto concreto.
 
 ## Licencias
 

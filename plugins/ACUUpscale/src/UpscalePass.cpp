@@ -893,7 +893,8 @@ void PollControlFile()
 bool IsMenuWord(const std::string& word)
 {
     return word == "on" || word == "nr" || word == "nr_small" || word.rfind("sharp=", 0) == 0
-        || word.rfind("nr_reuse=", 0) == 0 || word.rfind("nr_int=", 0) == 0;
+        || word.rfind("nr_reuse=", 0) == 0 || word.rfind("nr_int=", 0) == 0
+        || word.rfind("nr_rej=", 0) == 0;
 }
 
 struct MenuChoice
@@ -904,6 +905,7 @@ struct MenuChoice
     int neuralReuse;
     float neuralIntensity;
     bool neuralSmall;
+    float neuralReject;
 };
 
 // The menu writes the same control file the test tools use; only its own words are replaced, the rest are kept.
@@ -930,7 +932,7 @@ void WriteControlFile(const MenuChoice& choice)
     }
     std::ofstream(path) << "on" << kept.str() << " sharp=" << choice.sharpness << (choice.neural ? " nr" : "")
                         << (choice.neural && choice.neuralSmall ? " nr_small" : "") << " nr_reuse=" << choice.neuralReuse
-                        << " nr_int=" << choice.neuralIntensity;
+                        << " nr_int=" << choice.neuralIntensity << " nr_rej=" << choice.neuralReject;
     g_framesUntilPoll = 0;
 }
 
@@ -943,6 +945,24 @@ bool EnsureHooks()
     g_installed = InstallHooks();
     Log(g_installed ? "upscale hooks installed on OMSetRenderTargets/ClearRenderTargetView" : "upscale hooks failed");
     return g_installed;
+}
+
+struct HeldSlider
+{
+    float value;
+    bool dragging = false;
+};
+
+// The control file is only rewritten when the slider is released, so it keeps its own value while dragged.
+bool DrawHeldSlider(const char* label, HeldSlider& slider, float current, float min, float max)
+{
+    if (!slider.dragging)
+    {
+        slider.value = current;
+    }
+    ImGui::SliderFloat(label, &slider.value, min, max, "%.2f");
+    slider.dragging = ImGui::IsItemActive();
+    return ImGui::IsItemDeactivatedAfterEdit();
 }
 }
 
@@ -995,17 +1015,9 @@ void DrawMenu()
 {
     const Options options = CurrentOptions();
     bool enabled = options.enabled;
-    // The control file is only rewritten when the slider is released, so it keeps its own value while dragged.
-    static float sharpness = kDefaultSharpness;
-    static bool dragging = false;
-    if (!dragging)
-    {
-        sharpness = options.sharpness;
-    }
+    static HeldSlider sharpness{kDefaultSharpness};
     const bool toggled = ImGui::Checkbox("FSR 4 (AA nativo)", &enabled);
-    ImGui::SliderFloat("Nitidez", &sharpness, 0.0f, 1.0f, "%.2f");
-    dragging = ImGui::IsItemActive();
-    const bool sharpReleased = enabled && ImGui::IsItemDeactivatedAfterEdit();
+    const bool sharpReleased = DrawHeldSlider("Nitidez", sharpness, options.sharpness, 0.0f, 1.0f) && enabled;
     bool neural = options.neural;
     bool smallNet = options.neuralSmall;
     ImGui::BeginDisabled(!enabled);
@@ -1021,18 +1033,13 @@ void DrawMenu()
     ImGui::SliderInt("Red cada N cuadros", &reuse, 1, 4);
     reuseDragging = ImGui::IsItemActive();
     const bool reuseReleased = enabled && ImGui::IsItemDeactivatedAfterEdit();
-    static float intensity = 1.0f;
-    static bool intensityDragging = false;
-    if (!intensityDragging)
+    static HeldSlider intensity{1.0f};
+    const bool intensityReleased = DrawHeldSlider("Intensidad NR", intensity, options.neuralIntensity, 0.0f, 2.0f) && enabled;
+    static HeldSlider reject{1.0f};
+    const bool rejectReleased = DrawHeldSlider("Rechazo de fantasmas NR", reject, options.neuralReject, 0.0f, 4.0f) && enabled;
+    if (toggled || sharpReleased || neuralToggled || smallToggled || reuseReleased || intensityReleased || rejectReleased)
     {
-        intensity = options.neuralIntensity;
-    }
-    ImGui::SliderFloat("Intensidad NR", &intensity, 0.0f, 2.0f, "%.2f");
-    intensityDragging = ImGui::IsItemActive();
-    const bool intensityReleased = enabled && ImGui::IsItemDeactivatedAfterEdit();
-    if (toggled || sharpReleased || neuralToggled || smallToggled || reuseReleased || intensityReleased)
-    {
-        WriteControlFile({enabled, sharpness, neural, reuse <= 1 ? 0 : reuse, intensity, smallNet});
+        WriteControlFile({enabled, sharpness.value, neural, reuse <= 1 ? 0 : reuse, intensity.value, smallNet, reject.value});
     }
     ImGui::TextWrapped("%s", "Requiere Anti-Aliasing apagado en las opciones gráficas del juego.");
     ImGui::TextUnformatted(FsrBridge::Status().c_str());

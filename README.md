@@ -8,7 +8,7 @@ Mods e investigación para Assassin's Creed Unity en PC: escalado temporal FSR 4
 
 ## Qué incluye
 
-- [ACUUpscale](plugins/ACUUpscale) (plugin de ACUFixes): FSR 4.1 como AA nativo y como escalador desde resolución interna (1760x990 a 2560x1440); jitter subpíxel inyectado en los constant buffers de la cámara; frame generation de FidelityFX (`framegen hudless`); filtro neural DLSS-NR antes de FSR, corriendo en AMD RDNA3 por Vulkan en una cola de cómputo asíncrona, con red destilada opcional (`nr_small`) y rechazo de historial (`nr_rej`); reinicio del historial en cortes de cámara; menú, pantallas de carga y videos Bink a pantalla completa en el modo sin bordes (`StripViewport`).
+- [ACUUpscale](plugins/ACUUpscale) (plugin de ACUFixes): FSR 4.1 como AA nativo y como escalador desde resolución interna (1760x990 a 2560x1440); jitter subpíxel inyectado en los constant buffers de la cámara; frame generation de FidelityFX (`framegen hudless`); filtro neural DLSS-NR antes de FSR, corriendo en AMD RDNA3 por Vulkan en una cola de cómputo asíncrona, con red destilada opcional (`nr_small`), rechazo de historial (`nr_rej`) y estabilidad temporal (`nr_tmp`); reinicio del historial en cortes de cámara; menú, pantallas de carga y videos Bink a pantalla completa en el modo sin bordes (`StripViewport`).
 - [ACUHardcore](plugins/ACUHardcore) (plugin de ACUFixes): ajustes de dificultad (equipo, vida, percepción), arreglo del crash de `amdxc64.dll` al arrancar (consulta DxDiag) y ventana sin bordes.
 - Preset de ReShade `ACU-Fotorrealista` (TurboGI, MXAO, SOLARIS, Clarity, Sharpen) en [`reshade-presets/`](reshade-presets/).
 - Herramientas de prueba: arnés que lanza el juego solo con la PC inactiva, escenas por archivo de control (posición, hora, clima), capturas WGC y medición de fps ([`tools/`](tools/)).
@@ -114,6 +114,7 @@ El menú de ACUFixes (`Insert` → `ACUUpscale.dll`) escribe `ACUFixes\plugins\A
 | `nr_int=<0..2>` | Escala la fuerza del delta del filtro neural | `1` |
 | `nr_jit=<x>` | Compensa el jitter al reutilizar el resultado neural (`0` apagado, `-1` invertido) | `1` |
 | `nr_rej=<0..4>` | Rechazo de historial por vecindad 3x3 para evitar fantasmas (`0` apagado); también en el menú como "Rechazo de fantasmas NR" | `1` |
+| `nr_tmp=<0..0.9>` | Estabilidad temporal: mezcla cada edición neural con la anterior reproyectada, contra la vibración y el fantasma en movimiento (`0` apagado); también en el menú como "Estabilidad temporal NR" | `0.67` |
 | `nr_small` | Usa la red destilada pequeña (`%LOCALAPPDATA%\acu-modding\nr\inst\dlssnr-amd\dlssnr-small.bin`) | Apagado (usa la red original) |
 | `ui_gain=<x>` | Ganancia de la máscara de UI (`0` aplica FSR a toda la imagen, UI incluida) | `64` |
 | `uimask` | Muestra la máscara de UI en gris en vez de la imagen | Apagado |
@@ -132,11 +133,12 @@ Hecho:
 - [x] Menú y videos a pantalla completa en modo sin bordes.
 - [x] Rechazo de historial del filtro neural, validado en partida caminando y girando la cámara entre la multitud.
 - [x] `nr_rej` en el menú (Insert).
+- [x] Estabilidad temporal del filtro neural (`nr_tmp`): sobre una secuencia real con la cámara en movimiento, la vibración que agrega el filtro baja 77 % y el fantasma 32 % ([detalle](docs/notas-tecnicas.md#plugin-acuupscale-fsr-41)).
 - [x] ACUHardcore (dificultad, crash de arranque en AMD, ventana sin bordes).
 - [x] Preset ACU-Fotorrealista probado de día, de noche, con lluvia y en interiores.
 
 Próximo:
-- [ ] Validar el rechazo de historial en cinemáticas reales.
+- [ ] Capturar el cuadro siguiente a un corte de cinemática: en la prueba del 2026-12-03 los 5 cortes reales se detectaron y reiniciaron el historial, pero no hubo captura justo después.
 - [ ] Publicar binarios: con permiso del autor de ACUFixes o reescribiendo los headers de CommonLibACU que usan los plugins.
 - [ ] Guía de compilación probada en una máquina limpia y script de instalación de un paso.
 - [ ] Bajar el costo del filtro neural (hoy ~1.4 ms por cuadro más ~4.8 ms de GPU por job) siguiendo la destilación.

@@ -194,9 +194,16 @@ def test_needs_host_patch():
     assert build_nr_bridge.needs_host_patch(
         "struct Context {\n    bool want_luid = false;\n};"
     ) is True
-    assert build_nr_bridge.needs_host_patch(
-        "struct Context {\n    bool want_luid = false;\n    bool async_compute = false;\n};"
-    ) is False
+    older = "struct Context {\n    bool want_luid = false;\n    bool async_compute = false;\n};"
+    assert build_nr_bridge.needs_host_patch(older) is True
+    assert build_nr_bridge.has_older_host_patch(older) is True
+    previous = older + '\nconst char* gprio_env = std::getenv("NRVK_QUEUE_PRIORITY");'
+    assert build_nr_bridge.needs_host_patch(previous) is True
+    assert build_nr_bridge.has_older_host_patch(previous) is True
+    current = previous + "\n    std::string queue_priority_request; // empty: high"
+    assert build_nr_bridge.needs_host_patch(current) is False
+    assert build_nr_bridge.has_older_host_patch(current) is False
+    assert build_nr_bridge.has_older_host_patch("struct Context {\n};") is False
 
 
 def test_install_nr():

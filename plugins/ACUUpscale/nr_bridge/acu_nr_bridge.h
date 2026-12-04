@@ -42,6 +42,11 @@ typedef struct AcuNrConfig
        every Nth frame. Frames between apply the newest finished edit, moved by motion. */
     uint32_t networkWidth, networkHeight; /* 0, 0: the bridge picks (see pick_network_size) */
     int32_t network; /* 0 the original (ht) network, 1 the small one (dlssnr-amd/dlssnr-small.bin; missing: original) */
+    /* Global priority of the bridge's Vulkan queues. 0: the bridge's default (high), -1: the driver's default, 1 low,
+       2 medium, 3 high, 4 realtime. With the game's frame rate capped the driver's default left the network 40-50x
+       slower; high keeps it fast there but takes GPU time from a game that already saturates the GPU. The
+       NRVK_QUEUE_PRIORITY environment variable overrides it. Absent (older callers' smaller struct): 0. */
+    int32_t queuePriority;
 } AcuNrConfig;
 
 typedef struct AcuNrFrame

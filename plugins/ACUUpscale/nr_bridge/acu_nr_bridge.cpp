@@ -99,6 +99,27 @@ NetSize pick_network_size(uint32_t w, uint32_t h, uint32_t askW, uint32_t askH) 
     return NetSize{960, netH};
 }
 
+constexpr uint32_t kConfigSizeBeforePriority = offsetof(AcuNrConfig, queuePriority);
+
+bool config_size_supported(uint32_t size) {
+    return size == sizeof(AcuNrConfig) || size == kConfigSizeBeforePriority;
+}
+
+int32_t config_queue_priority(const AcuNrConfig* config) {
+    return config->size == sizeof(AcuNrConfig) ? config->queuePriority : 0;
+}
+
+std::string queue_priority_name(int32_t priority) {
+    switch (priority) {
+    case -1: return "off";
+    case 1: return "low";
+    case 2: return "medium";
+    case 3: return "high";
+    case 4: return "realtime";
+    default: return "";
+    }
+}
+
 }  // namespace
 
 struct AcuNr {
@@ -108,6 +129,7 @@ struct AcuNr {
     uint32_t height = 0;
     int32_t reuseEvery = 0;
     int network = 0;
+    int32_t queuePriority = 0;
     uint32_t netW = 0;
     uint32_t netH = 0;
     nrvk::Context::Image out[2]{};
@@ -1582,6 +1604,7 @@ void worker_main(AcuNr* nr) {
         choose_vulkan_luid(nr, gpus);
         nr->ctx.timeline_semaphore = true;
         nr->ctx.async_compute = true;
+        nr->ctx.queue_priority_request = queue_priority_name(nr->queuePriority);
         nr->ctx.extra_extensions = {
             VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME, VK_KHR_EXTERNAL_SEMAPHORE_WIN32_EXTENSION_NAME};
         try {
@@ -1633,7 +1656,7 @@ void worker_main(AcuNr* nr) {
         build_ring(nr);
         nr->warmupSecs = secs_since(nr->start);
         append_log(nr->logPath, "lista (warm-up " + std::to_string(nr->warmupSecs) + " s), red " +
-            std::string(nr->network == 1 ? "small" : "original"));
+            std::string(nr->network == 1 ? "small" : "original") + ", cola " + nr->ctx.queue_priority);
         nr->state.store(ACU_NR_READY);
     } catch (const std::exception& e) {
         fail_nr(nr, e.what());
@@ -1655,7 +1678,7 @@ void worker_main(AcuNr* nr) {
 } // namespace
 
 AcuNr* acu_nr_create(ID3D12CommandQueue* queue, const AcuNrConfig* config) {
-    if (!queue || !config || config->size != sizeof(AcuNrConfig) || !config->root || !config->colour ||
+    if (!queue || !config || !config_size_supported(config->size) || !config->root || !config->colour ||
         !config->depth || !config->motion || !config->width || !config->height)
         return nullptr;
     std::unique_ptr<AcuNr> nr(new AcuNr());
@@ -1666,6 +1689,7 @@ AcuNr* acu_nr_create(ID3D12CommandQueue* queue, const AcuNrConfig* config) {
     nr->height = config->height;
     nr->reuseEvery = config->reuseEvery;
     nr->network = config->network;
+    nr->queuePriority = config_queue_priority(config);
     NetSize picked = pick_network_size(config->width, config->height, config->networkWidth, config->networkHeight);
     nr->netW = picked.w;
     nr->netH = picked.h;

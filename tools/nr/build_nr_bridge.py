@@ -20,44 +20,64 @@ import check_rdna3_win
 EXPORTS = ["acu_nr_create", "acu_nr_state", "acu_nr_status", "acu_nr_run", "acu_nr_destroy"]
 
 
+HOST_PATCH_MARKER = "queue_priority_request"
+
+
 def needs_host_patch(nrvk_text: str) -> bool:
-    return "bool async_compute" not in nrvk_text
+    return HOST_PATCH_MARKER not in nrvk_text
+
+
+def has_older_host_patch(nrvk_text: str) -> bool:
+    return "bool async_compute" in nrvk_text and needs_host_patch(nrvk_text)
+
+
+def read_nrvk_or_exit(path, verb):
+    try:
+        return path.read_text()
+    except OSError as e:
+        print(f"nrvk host patch: cannot {verb} {path}: {e}", file=sys.stderr)
+        sys.exit(1)
+
+
+def upstream_git_env():
+    env = os.environ.copy()
+    env["GIT_CEILING_DIRECTORIES"] = str(UPSTREAM.parent)
+    return env
+
+
+def exit_failed_apply(result, patch, nrvk_hpp):
+    print(f"nrvk host patch: FAILED to apply {patch} to {nrvk_hpp}", file=sys.stderr)
+    if result.stdout:
+        print(result.stdout, file=sys.stderr)
+    if result.stderr:
+        print(result.stderr, file=sys.stderr)
+    if result.returncode:
+        print(f"git apply exited {result.returncode}", file=sys.stderr)
+    else:
+        print(f"git apply ran but nrvk.hpp still lacks '{HOST_PATCH_MARKER}'", file=sys.stderr)
+    sys.exit(1)
 
 
 def ensure_host_patch():
     nrvk_hpp = UPSTREAM / "linux" / "src" / "core" / "nrvk.hpp"
     patch = ROOT / "tools" / "nr" / "nrvk-host.patch"
-    try:
-        text = nrvk_hpp.read_text()
-    except OSError as e:
-        print(f"nrvk host patch: cannot read {nrvk_hpp}: {e}", file=sys.stderr)
-        sys.exit(1)
+    text = read_nrvk_or_exit(nrvk_hpp, "read")
     if not needs_host_patch(text):
         print("nrvk host patch: already applied")
         return
-    env = os.environ.copy()
-    env["GIT_CEILING_DIRECTORIES"] = str(UPSTREAM.parent)
+    env = upstream_git_env()
+    if has_older_host_patch(text):
+        # An older host patch is applied: back to upstream so the current one applies in full.
+        print(f"nrvk host patch: replacing an older one (git -C {UPSTREAM} checkout -- {nrvk_hpp.name})", flush=True)
+        subprocess.run(["git", "-C", str(UPSTREAM), "checkout", "--", "linux/src/core/nrvk.hpp"], env=env, check=True)
     print(f"+ git -C {UPSTREAM} apply {patch}", flush=True)
     r = subprocess.run(
         ["git", "-C", str(UPSTREAM), "apply", str(patch)],
         capture_output=True, text=True, env=env,
     )
-    try:
-        text = nrvk_hpp.read_text()
-    except OSError as e:
-        print(f"nrvk host patch: cannot re-read {nrvk_hpp}: {e}", file=sys.stderr)
-        sys.exit(1)
+    text = read_nrvk_or_exit(nrvk_hpp, "re-read")
     if needs_host_patch(text):
-        print(f"nrvk host patch: FAILED to apply {patch} to {nrvk_hpp}", file=sys.stderr)
-        if r.stdout:
-            print(r.stdout, file=sys.stderr)
-        if r.stderr:
-            print(r.stderr, file=sys.stderr)
-        if r.returncode:
-            print(f"git apply exited {r.returncode}", file=sys.stderr)
-        else:
-            print("git apply ran but nrvk.hpp still lacks 'bool async_compute'", file=sys.stderr)
-        sys.exit(1)
+        exit_failed_apply(r, patch, nrvk_hpp)
     print("nrvk host patch: applied")
 
 

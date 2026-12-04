@@ -35,6 +35,7 @@ struct Frame
     bool reset = false;
     bool neural = false;
     int neuralReuse = 0;
+    int neuralQueuePriority = 0;
     float neuralIntensity = 1.0f;
     bool neuralSmall = false;
     float neuralReject = 1.0f;

@@ -101,6 +101,7 @@ struct Options
     float sharpness = kDefaultSharpness;
     bool neural = false;
     int neuralReuse = 0;
+    int neuralQueuePriority = 0;
     float neuralIntensity = 1.0f;
     bool neuralSmall = false;
     float neuralJitter = 1.0f;
@@ -622,6 +623,7 @@ FsrBridge::Frame BuildFrame(PixelOffset jitter, const Options& options)
     frame.reset = g_pass.reset;
     frame.neural = options.neural;
     frame.neuralReuse = options.neuralReuse;
+    frame.neuralQueuePriority = options.neuralQueuePriority;
     frame.neuralIntensity = options.neuralIntensity;
     frame.neuralSmall = options.neuralSmall;
     frame.nrJitterX = jitter.x * options.neuralJitter;
@@ -800,6 +802,40 @@ int NeuralReuseOption(const std::set<std::string>& words)
     return 0;
 }
 
+int NeuralQueuePriorityOption(const std::set<std::string>& words)
+{
+    constexpr char kPrefix[] = "nr_prio=";
+    for (const std::string& word : words)
+    {
+        if (word.rfind(kPrefix, 0) == 0)
+        {
+            const std::string value = word.substr(sizeof(kPrefix) - 1);
+            if (value == "default")
+            {
+                return -1;
+            }
+            if (value == "low")
+            {
+                return 1;
+            }
+            if (value == "medium")
+            {
+                return 2;
+            }
+            if (value == "high")
+            {
+                return 3;
+            }
+            if (value == "realtime")
+            {
+                return 4;
+            }
+            return 0;
+        }
+    }
+    return 0;
+}
+
 std::optional<Options> ReadControlFile()
 {
     std::ifstream file(AbsolutePathInThisDLLDirectory(kControlFile));
@@ -827,6 +863,7 @@ std::optional<Options> ReadControlFile()
     options.apply = !words.count("noapply");
     options.neural = words.count("nr") > 0;
     options.neuralReuse = NeuralReuseOption(words);
+    options.neuralQueuePriority = NeuralQueuePriorityOption(words);
     options.neuralIntensity = FloatOption(words, "nr_int=", 0.0f, 2.0f, 1.0f);
     options.neuralSmall = words.count("nr_small") > 0;
     options.neuralJitter = FloatOption(words, "nr_jit=", -2.0f, 2.0f, 1.0f);
@@ -853,6 +890,7 @@ std::string Describe(const Options& options)
         + (options.sharpness > 0.0f ? " sharpness " + std::to_string(options.sharpness) : "")
         + (options.neural ? " nr" : "") + (options.neural && options.neuralSmall ? " nr-small" : "")
         + (options.neuralReuse >= 2 ? " nr-reuse " + std::to_string(options.neuralReuse) : "")
+        + (options.neural && options.neuralQueuePriority != 0 ? " nr-prio " + std::to_string(options.neuralQueuePriority) : "")
         + (options.neural ? " nr-intensity " + std::to_string(options.neuralIntensity) : "")
         + (options.neural ? " nr-jitter " + std::to_string(options.neuralJitter) : "")
         + (options.neural ? " nr-reject " + std::to_string(options.neuralReject) : "")
@@ -896,6 +934,7 @@ void PollControlFile()
         || options.apply != g_options.apply || options.present12 != g_options.present12 || options.framegen != g_options.framegen
         || options.hudless != g_options.hudless || options.sharpness != g_options.sharpness
         || options.neural != g_options.neural || options.neuralReuse != g_options.neuralReuse
+        || options.neuralQueuePriority != g_options.neuralQueuePriority
         || options.neuralIntensity != g_options.neuralIntensity || options.neuralSmall != g_options.neuralSmall
         || options.neuralJitter != g_options.neuralJitter || options.neuralReject != g_options.neuralReject
         || options.neuralTemporal != g_options.neuralTemporal

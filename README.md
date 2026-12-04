@@ -115,6 +115,7 @@ El menú de ACUFixes (`Insert` → `ACUUpscale.dll`) escribe `ACUFixes\plugins\A
 | `nr_jit=<x>` | Compensa el jitter al reutilizar el resultado neural (`0` apagado, `-1` invertido) | `1` |
 | `nr_rej=<0..4>` | Rechazo de historial por vecindad 3x3 para evitar fantasmas (`0` apagado); también en el menú como "Rechazo de fantasmas NR" | `1` |
 | `nr_tmp=<0..0.9>` | Estabilidad temporal: mezcla cada edición neural con la anterior reproyectada, contra la vibración y el fantasma en movimiento (`0` apagado); también en el menú como "Estabilidad temporal NR" | `0.67` |
+| `nr_prio=<high\|medium\|low\|realtime\|default>` | Prioridad de las colas Vulkan de la red. `default` (la del driver) da ~5 fps más con la GPU saturada, pero con los fps topados (cinemáticas a 30, vsync) la red se arrastra y deja fantasma | `high` |
 | `nr_small` | Usa la red destilada pequeña (`%LOCALAPPDATA%\acu-modding\nr\inst\dlssnr-amd\dlssnr-small.bin`) | Apagado (usa la red original) |
 | `ui_gain=<x>` | Ganancia de la máscara de UI (`0` aplica FSR a toda la imagen, UI incluida) | `64` |
 | `uimask` | Muestra la máscara de UI en gris en vez de la imagen | Apagado |
@@ -134,6 +135,7 @@ Hecho:
 - [x] Rechazo de historial del filtro neural, validado en partida caminando y girando la cámara entre la multitud.
 - [x] `nr_rej` en el menú (Insert).
 - [x] Estabilidad temporal del filtro neural (`nr_tmp`): sobre una secuencia real con la cámara en movimiento, la vibración que agrega el filtro baja 77 % y el fantasma 32 %; validado en el juego (85 % y 30 % sobre una secuencia nueva) a un costo de ~0.3 ms por cuadro ([detalle](docs/notas-tecnicas.md#plugin-acuupscale-fsr-41)).
+- [x] Prioridad alta en las colas de la red: con los fps topados, a la prioridad del driver la red iba 40-50 veces más lenta (hallado al portar el filtro a Gears of War 2; `nr_prio`, [detalle](docs/notas-tecnicas.md#plugin-acuupscale-fsr-41)).
 - [x] ACUHardcore (dificultad, crash de arranque en AMD, ventana sin bordes).
 - [x] Preset ACU-Fotorrealista probado de día, de noche, con lluvia y en interiores.
 

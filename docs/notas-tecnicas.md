@@ -170,7 +170,17 @@ Cuadro por cuadro, los cambios de job bajan de 1.0-1.7 a 0.05-0.18, y la primera
 
 Validado en el juego con el build desplegado (2026-12-03, misma escena): una secuencia nueva de 60 cuadros volcada con `nr_tmp=0.67` y reproducida por el puente da `added` 0.664 → 0.101 (cuadro del cambio de job 1.665 → 0.079) y `ghost` 0.66 → 0.46 frente a `nr_tmp=0`. Costo, mediana de 9 ventanas de 2 s por variante alternando quieto en el mismo punto: `nr_tmp=0.67` 52.7 fps, `nr_tmp=0` 53.5, NR apagado 62.5. El acumulador cuesta ~0.3 ms por cuadro; el NR entero, ~3 ms.
 
-Opciones en `ACUUpscale-fsr.txt`: `nr`, `nr_reuse=N`, `nr_int=X`, `nr_jit=X`, `nr_rej=X`, `nr_tmp=X`, `nr_small` (la red pequeña con nuestros pesos destilados en `%LOCALAPPDATA%\acu-modding\nr\inst\dlssnr-amd\dlssnr-small.bin`; sin el archivo el runtime usa la red original y lo dice en el log); el menú (Insert) tiene la casilla y los sliders. Lo instalado por defecto: interna 1760x990 (`WindowMode=1`, `Stretching=1`) y `on jitter framegen hudless nr nr_reuse=3`.
+Prioridad de la cola de la red (`nr_prio=high|medium|low|realtime|default`, 2026-12-03). Hallado al portar el filtro a Gears of War 2: con los fps topados (tope del juego, vsync o las cinemáticas de ACU a 30) las colas Vulkan del puente a la prioridad por defecto del driver corrían 40-50 veces más lento (job de 13-19 ms a ~900 ms, latencia de 2 a 25+ cuadros: el editado que se aplica es de hace casi un segundo, fantasma). No es memoria (10.2 de 16 GB, sin desalojo) ni la resolución: en Gears, misma escena, solo cambia el tope. Arreglo en `tools/nr/nrvk-host.patch`: el dispositivo del puente pide `VK_KHR_global_priority` (alta por defecto; si el driver la niega, se crea sin ella) y el log del puente dice `cola high` o `cola default`. El host la elige con el campo `queuePriority` de `AcuNrConfig` (el puente sigue aceptando el struct anterior sin el campo) y la variable de entorno `NRVK_QUEUE_PRIORITY` pisa todo.
+
+| Prioridad | Gears 2560x1408 FSR 4, topado a 60 | ACU 1760x990 sin tope, quieto (misma sesión) |
+|---|---|---|
+| `high` (por defecto) | 60 fps, job 12.4 ms, latencia 1.7 | 46.0 fps, job 12.7 ms, latencia 1.9 |
+| `default` (la del driver) | 60 fps, job 920 ms, latencia 25.6 y subiendo | 50.9 fps, job 18.6 ms, latencia 2.0 |
+| NR apagado | 60 fps | 59.5 fps |
+
+Con la GPU saturada y sin tope, `high` le quita al juego más que `default` (en Gears sin tope 98 → 84 fps), porque la red ya no espera huecos. Queda `high` por defecto porque `default` rompe las cinemáticas y cualquier tope; quien juegue sin tope puede poner `nr_prio=default` (~5 fps más en ACU).
+
+Opciones en `ACUUpscale-fsr.txt`: `nr`, `nr_reuse=N`, `nr_int=X`, `nr_jit=X`, `nr_rej=X`, `nr_tmp=X`, `nr_prio=X` (prioridad de la cola, sin casilla en el menú), `nr_small` (la red pequeña con nuestros pesos destilados en `%LOCALAPPDATA%\acu-modding\nr\inst\dlssnr-amd\dlssnr-small.bin`; sin el archivo el runtime usa la red original y lo dice en el log); el menú (Insert) tiene la casilla y los sliders. Lo instalado por defecto: interna 1760x990 (`WindowMode=1`, `Stretching=1`) y `on jitter framegen hudless nr nr_reuse=3`.
 
 Medido 2026-11-30 (RX 7800 XT, salida 2560x1440, fps de juego; con frame generation se presenta el doble):
 

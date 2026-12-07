@@ -315,6 +315,28 @@ def test_small_records():
         assert False, "expected ValueError for layer count mismatch"
 
 
+def test_png_to_frame():
+    import numpy as np
+    from PIL import Image
+
+    import png_to_frame
+
+    with tempfile.TemporaryDirectory() as td:
+        src = Path(td) / "shot.png"
+        Image.new("RGBA", (1920, 1080), (100, 150, 200, 255)).save(src)
+        dst = Path(td) / "sub" / "frame.png"
+        assert png_to_frame.png_to_frame(str(src), str(dst)) == 0
+        got = Image.open(dst)
+        assert got.size == (960, 540)
+        assert got.mode == "RGB"
+        assert (np.asarray(got) == (100, 150, 200)).all()
+        black = Path(td) / "black.png"
+        Image.new("RGB", (1920, 1080), (0, 0, 0)).save(black)
+        dst2 = Path(td) / "frame2.png"
+        assert png_to_frame.png_to_frame(str(black), str(dst2), min_mean=25) == 4
+        assert not dst2.exists()
+
+
 def test_dump_to_frame():
     import numpy as np
 
@@ -350,4 +372,5 @@ if __name__ == "__main__":
     test_write_dlssnrw1()
     test_small_records()
     test_dump_to_frame()
+    test_png_to_frame()
     print("OK")

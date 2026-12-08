@@ -18,7 +18,7 @@ bool Same(NrGpu::Luid actual, uint32_t low, int32_t high)
 }
 
 NrGpu::Adapter Gpu(const char* name, uint64_t dedicatedBytes, uint32_t low, int32_t high,
-    uint32_t vendor = 0x1002, bool software = false)
+    uint32_t vendor = 0x1002, bool software = false, bool integrated = false)
 {
     NrGpu::Adapter adapter;
     adapter.name = name;
@@ -27,6 +27,7 @@ NrGpu::Adapter Gpu(const char* name, uint64_t dedicatedBytes, uint32_t low, int3
     adapter.luidLow = low;
     adapter.luidHigh = high;
     adapter.software = software;
+    adapter.integrated = integrated;
     return adapter;
 }
 
@@ -81,6 +82,33 @@ int TestFilters()
     return 0;
 }
 
+int TestIntegrated()
+{
+    const NrGpu::Luid game{11, 0};
+    const std::vector<NrGpu::Adapter> gamePlusIgpu{
+        Gpu("AMD Radeon RX 7800 XT", 16ull << 30, 11, 0),
+        Gpu("AMD Radeon(TM) Graphics", 64ull << 30, 22, 0, 0x1002, false, true),
+    };
+    if (!Same(NrGpu::PickNetworkGpu(gamePlusIgpu, game, "other"), 11, 0))
+    {
+        return Fail("other skips the integrated GPU and falls back to the game GPU");
+    }
+    const std::vector<NrGpu::Adapter> gamePlusBoth{
+        Gpu("AMD Radeon RX 7800 XT", 16ull << 30, 11, 0),
+        Gpu("AMD Radeon(TM) Graphics", 64ull << 30, 22, 0, 0x1002, false, true),
+        Gpu("AMD Radeon AI PRO R9700", 32ull << 30, 33, 0),
+    };
+    if (!Same(NrGpu::PickNetworkGpu(gamePlusBoth, game, "other"), 33, 0))
+    {
+        return Fail("other prefers the discrete GPU even when the iGPU reports more memory");
+    }
+    if (!Same(NrGpu::PickNetworkGpu(gamePlusIgpu, game, "radeon(tm)"), 22, 0))
+    {
+        return Fail("explicit name still picks the integrated GPU");
+    }
+    return 0;
+}
+
 int TestText()
 {
     const std::vector<NrGpu::Adapter> adapters{
@@ -120,6 +148,10 @@ int main()
         return failed;
     }
     if (const int failed = TestText())
+    {
+        return failed;
+    }
+    if (const int failed = TestIntegrated())
     {
         return failed;
     }

@@ -2081,6 +2081,10 @@ void worker_main(AcuNr* nr) {
                 throw std::runtime_error(
                     "no Vulkan device for the network GPU (" + (name.empty() ? luid_hex(asked) : name) + ")");
             }
+            // Harness on a Radeon iGPU (RDNA 2): the network compiled for 3.5 minutes, then the process crashed.
+            if (netGpu && wantNet && netGpu->type == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU)
+                throw std::runtime_error(
+                    "the network GPU (" + netGpu->name + ") is integrated: pick a discrete RDNA 3 or RDNA 4 card");
             if (netGpu && std::memcmp(netGpu->luid, asked, VK_LUID_SIZE) != 0)
                 append_log(nr->logPath, "red " + luid_hex(asked) + " no está en Vulkan; uso " + netGpu->name +
                     " luid " + luid_hex(netGpu->luid) + " (mismo id PCI)");

@@ -129,3 +129,16 @@ marker) so `ensure_host_patch` replaces it.
   down).
 - `py tools/nr/build_nr_bridge.py --arch rdna4` compiles `acu_nr_bridge-rdna4.dll`; not run (no RDNA 4 GPU yet).
 - Not measured: a real second GPU. Pending until the R9700 is installed.
+
+## Follow-up (2026-12-08, live test in Gears)
+
+- `other` on a PC whose only other AMD adapter is the Radeon iGPU (RDNA 2) picked the iGPU. The driver exposes
+  `cooperativeMatrix` there, so the network compiled: 210 s in the harness, then the process crashed (exit 139).
+  In game, switching back to `game` while that abandoned build ran left the new bridge compiling for 50 s and more,
+  on a card that warms up in 1 s.
+- Fix: `NrGpu::PickNetworkGpu` (and gow2's `PickNetworkAdapter`) skip integrated adapters for `other` (D3D12
+  `D3D12_FEATURE_ARCHITECTURE.UMA`); the bridge refuses an integrated network GPU at once
+  (`VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU`): harness exit 3 after 0 s with the error. A name still selects one.
+- The harness takes `NR_TEST_NET_ADAPTER=<dxgi index>` to run the network on another adapter.
+- Known: `dlssnr-amd/pipeline.cache` is one file per install for every GPU; the driver rejects a blob from another
+  device, so alternating the network between two cards recompiles on each switch.

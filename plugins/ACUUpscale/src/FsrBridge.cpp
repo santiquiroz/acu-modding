@@ -342,6 +342,22 @@ bool LoadNeural()
     return true;
 }
 
+// DXGI has no integrated flag; D3D12 reports a unified memory architecture for an integrated GPU.
+bool IsIntegratedAdapter(IDXGIAdapter1* adapter)
+{
+    ComPtr<ID3D12Device> device;
+    if (FAILED(D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device))))
+    {
+        return false;
+    }
+    D3D12_FEATURE_DATA_ARCHITECTURE architecture{};
+    if (FAILED(device->CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE, &architecture, sizeof(architecture))))
+    {
+        return false;
+    }
+    return architecture.UMA != FALSE;
+}
+
 void EnsureNeural(const FsrBridge::Frame& frame)
 {
     if (!frame.neural)
@@ -403,6 +419,10 @@ void EnsureNeural(const FsrBridge::Frame& frame)
                 adapter.luidLow = desc.AdapterLuid.LowPart;
                 adapter.luidHigh = desc.AdapterLuid.HighPart;
                 adapter.software = (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0;
+                if (adapter.vendor == 0x1002 && !adapter.software)
+                {
+                    adapter.integrated = IsIntegratedAdapter(enumerated.Get());
+                }
                 dxgiAdapters.push_back(adapter);
             }
         }

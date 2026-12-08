@@ -19,6 +19,24 @@ std::string Lower(std::string text)
     }
     return text;
 }
+
+// `other` skips integrated GPUs: on a Radeon iGPU the network compiled for minutes, then crashed the game.
+const Adapter* LargestDiscrete(const std::vector<const Adapter*>& candidates)
+{
+    const Adapter* best = nullptr;
+    for (const Adapter* adapter : candidates)
+    {
+        if (adapter->integrated)
+        {
+            continue;
+        }
+        if (!best || adapter->dedicatedBytes > best->dedicatedBytes)
+        {
+            best = adapter;
+        }
+    }
+    return best;
+}
 }
 
 Luid PickNetworkGpu(const std::vector<Adapter>& adapters, Luid game, const std::string& value)
@@ -42,13 +60,10 @@ Luid PickNetworkGpu(const std::vector<Adapter>& adapters, Luid game, const std::
     }
     if (want == "other")
     {
-        const Adapter* best = candidates.front();
-        for (const Adapter* adapter : candidates)
+        const Adapter* best = LargestDiscrete(candidates);
+        if (!best)
         {
-            if (adapter->dedicatedBytes > best->dedicatedBytes)
-            {
-                best = adapter;
-            }
+            return game;
         }
         return Luid{best->luidLow, best->luidHigh};
     }

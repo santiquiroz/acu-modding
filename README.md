@@ -116,7 +116,7 @@ El menú de ACUFixes (`Insert` → `ACUUpscale.dll`) escribe `ACUFixes\plugins\A
 | `nr_rej=<0..4>` | Rechazo de historial por vecindad 3x3 para evitar fantasmas (`0` apagado); también en el menú como "Rechazo de fantasmas NR" | `1` |
 | `nr_tmp=<0..0.9>` | Estabilidad temporal: mezcla cada edición neural con la anterior reproyectada, contra la vibración y el fantasma en movimiento (`0` apagado); también en el menú como "Estabilidad temporal NR" | `0.67` |
 | `nr_prio=<high\|medium\|low\|realtime\|default>` | Prioridad de las colas Vulkan de la red. `default` (la del driver) da ~5 fps más con la GPU saturada, pero con los fps topados (cinemáticas a 30, vsync) la red se arrastra y deja fantasma | `high` |
-| `nr_gpu=<game\|other\|texto>` | GPU que corre la red (`other`: la AMD que no es la del juego con más memoria; `texto`: la primera AMD cuyo nombre la contenga, `_` vale por espacio). Sin coincidencia, la del juego | La del juego |
+| `nr_gpu=<game\|other\|texto>` | GPU que corre la red (`other`: la AMD que no es la del juego con más memoria; `texto`: la primera AMD cuyo nombre la contenga, `_` vale por espacio). Sin coincidencia, la del juego; `other` salta las integradas (hace falta una discreta RDNA 3/4) y el puente rechaza una integrada con error | La del juego |
 | `nr_small` | Usa la red destilada pequeña (`%LOCALAPPDATA%\acu-modding\nr\inst\dlssnr-amd\dlssnr-small.bin`) | Apagado (usa la red original) |
 | `ui_gain=<x>` | Ganancia de la máscara de UI (`0` aplica FSR a toda la imagen, UI incluida) | `64` |
 | `uimask` | Muestra la máscara de UI en gris en vez de la imagen | Apagado |

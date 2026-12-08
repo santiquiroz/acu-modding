@@ -327,6 +327,26 @@ struct HarnessResources
     ID3D12Resource* motion = nullptr;
 };
 
+// NR_TEST_NET_ADAPTER=<i>: run the network on DXGI adapter i (the bridge's second-GPU relay).
+static void SetNetworkAdapter(AcuNrConfig& cfg)
+{
+    const char* index = getenv("NR_TEST_NET_ADAPTER");
+    if (!index)
+        return;
+    IDXGIFactory1* factory = nullptr;
+    Check(CreateDXGIFactory1(IID_IDXGIFactory1, (void**)&factory), "CreateDXGIFactory1");
+    IDXGIAdapter1* adapter = nullptr;
+    Check(factory->EnumAdapters1(UINT(atoi(index)), &adapter), "EnumAdapters1(net)");
+    DXGI_ADAPTER_DESC1 desc = {};
+    Check(adapter->GetDesc1(&desc), "GetDesc1(net)");
+    wprintf(L"network adapter: %s\n", desc.Description);
+    fflush(stdout);
+    cfg.networkLuidLow = desc.AdapterLuid.LowPart;
+    cfg.networkLuidHigh = desc.AdapterLuid.HighPart;
+    adapter->Release();
+    factory->Release();
+}
+
 static HarnessResources CreateHarnessResources(const char* bridgePath, const char* root,
     int reuse, uint32_t netW, uint32_t netH, int network,
     const uint8_t* initialColour, const uint8_t* initialDepth,
@@ -358,6 +378,7 @@ static HarnessResources CreateHarnessResources(const char* bridgePath, const cha
     cfg.networkWidth = netW;
     cfg.networkHeight = netH;
     cfg.network = network;
+    SetNetworkAdapter(cfg);
     g_nr = g_create(g_queue, &cfg);
     if (!g_nr)
         Fail("acu_nr_create returned null");

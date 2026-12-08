@@ -86,3 +86,13 @@ window grid differs; training absorbs it.
   those rounds read high fps and are left out. Screenshots side by side show no artefacts.
 - Deployed below the 40 dB gate as the opt-in `nr_small` (file installed in
   `%LOCALAPPDATA%\acu-modding\nr\inst\dlssnr-amd\dlssnr-small.bin`); plain `nr` keeps the original network.
+- gears1 (2026-12-07, init run9, run9 recipe, 3000 steps at lr 5e-5, `--game-share 0.8`, 636 Gears of War 2 frames
+  from `tools/nr/capture-gears-frames.ps1` plus the 432 old frames): on the 1-in-10 Gears holdout, 36.73 dB vs
+  32.28 dB for run9. That holdout sits seconds away from training frames of the same capture, so a fresh capture
+  (chapters 3, 7, ..., 27, another seed, 63 frames, scored with `--eval-all --steps 0`) is the real check: 36.38 dB
+  vs 33.60 dB, edit correlation 0.82 vs 0.64. The holdout was still rising at step 3000. Installed only for the
+  Gears port (`%LOCALAPPDATA%\GearsOfWar2PC\nr\dlssnr-amd\dlssnr-small.bin`, run9 kept as `dlssnr-small.run9.bin`);
+  ACU keeps run9. Same-moment screenshots (A/B/A, network swapped by relinking a scratch copy of the NR folder and
+  toggling `gow2_nr_small`, which is in the bridge's recreate key while `gow2_nr_dir` is not) show no new artefacts;
+  the difference is small at this zoom. Network GPU time in that run was about 11 ms with Ollama busy on the same
+  GPU (6.6 ms in the paced measurement without it).

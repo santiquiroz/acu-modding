@@ -19,9 +19,9 @@ void main() {
         return;
     vec2 uv = (vec2(p) + 0.5) * pc.invNetSize;
     vec4 c = texture(colourSrc, uv);
-    imageStore(outImg, ivec2(p), c);
-    imageStore(inImg, ivec2(p), c);
     float depth = texelFetch(depthSrc, ivec2(uv * vec2(pc.renderSize)), 0).r;
+    imageStore(outImg, ivec2(p), c);
+    imageStore(inImg, ivec2(p), vec4(c.rgb, depth));
     imageStore(snapDepth, ivec2(p), vec4(depth, 0.0, 0.0, 1.0));
     vec2 motion = pc.hasHistory != 0 ? texture(history, uv).rg : vec2(0.0);
     imageStore(snapMotion, ivec2(p), vec4(motion, 0.0, 1.0));

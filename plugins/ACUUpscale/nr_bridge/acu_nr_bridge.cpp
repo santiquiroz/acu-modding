@@ -610,6 +610,7 @@ struct ApplyPush {
     float histJitterU, histJitterV;
     float keep;
     uint32_t hasHistory;
+    uint32_t depthInverted;
 };
 
 struct CurPush {
@@ -654,8 +655,8 @@ struct AccPush {
 
 void build_apply_pipeline(AcuNr* nr) {
     VkDevice device = nr->ctx.device;
-    VkDescriptorSetLayoutBinding bindings[5]{};
-    for (int i = 0; i < 5; ++i) {
+    VkDescriptorSetLayoutBinding bindings[6]{};
+    for (int i = 0; i < 6; ++i) {
         bindings[i].binding = uint32_t(i);
         bindings[i].descriptorType =
             i == 0 ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -663,7 +664,7 @@ void build_apply_pipeline(AcuNr* nr) {
         bindings[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
     }
     VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    li.bindingCount = 5;
+    li.bindingCount = 6;
     li.pBindings = bindings;
     if (vkCreateDescriptorSetLayout(device, &li, nullptr, &nr->applySetLayout) != VK_SUCCESS)
         throw std::runtime_error("could not create the apply-pass descriptor layout");
@@ -889,7 +890,11 @@ void write_apply_set(AcuNr* nr, int s, int q) {
     cur.sampler = nr->linearSampler;
     cur.imageView = nr->cur.view;
     cur.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-    VkWriteDescriptorSet writes[5]{};
+    VkDescriptorImageInfo curDepth{};
+    curDepth.sampler = nr->linearSampler;
+    curDepth.imageView = nr->depthView;
+    curDepth.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+    VkWriteDescriptorSet writes[6]{};
     writes[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
     writes[0].dstSet = nr->applySet[s][q];
     writes[0].dstBinding = 0;
@@ -920,7 +925,13 @@ void write_apply_set(AcuNr* nr, int s, int q) {
     writes[4].descriptorCount = 1;
     writes[4].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
     writes[4].pImageInfo = &cur;
-    vkUpdateDescriptorSets(device, 5, writes, 0, nullptr);
+    writes[5].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[5].dstSet = nr->applySet[s][q];
+    writes[5].dstBinding = 5;
+    writes[5].descriptorCount = 1;
+    writes[5].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+    writes[5].pImageInfo = &curDepth;
+    vkUpdateDescriptorSets(device, 6, writes, 0, nullptr);
 }
 
 void write_acc_set(AcuNr* nr, int s, int q) {
@@ -1226,7 +1237,7 @@ void record_apply(AcuNr* nr, VkCommandBuffer cmd, const AcuNrFrame* frame) {
         (nr->slotJitterY[s] - frame->jitterY) / float(nr->height), frame->motionScaleX, frame->motionScaleY,
         (nr->prevJitterX - frame->jitterX) / float(nr->width),
         (nr->prevJitterY - frame->jitterY) / float(nr->height), keep,
-        nr->histValid ? 1u : 0u};
+        nr->histValid ? 1u : 0u, frame->depthInverted != 0 ? 1u : 0u};
     vkCmdPushConstants(cmd, nr->applyPipelineLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(push), &push);
     vkCmdDispatch(cmd, (nr->width + 7) / 8, (nr->height + 7) / 8, 1);
 }

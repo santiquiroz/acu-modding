@@ -200,10 +200,21 @@ def test_needs_host_patch():
     previous = older + '\nconst char* gprio_env = std::getenv("NRVK_QUEUE_PRIORITY");'
     assert build_nr_bridge.needs_host_patch(previous) is True
     assert build_nr_bridge.has_older_host_patch(previous) is True
-    current = previous + "\n    std::string queue_priority_request; // empty: high"
+    priority = previous + "\n    std::string queue_priority_request; // empty: high"
+    assert build_nr_bridge.needs_host_patch(priority) is True
+    assert build_nr_bridge.has_older_host_patch(priority) is True
+    assert build_nr_bridge.has_older_host_patch(
+        "struct Context {\n    std::string queue_priority_request; // empty: high\n};"
+    ) is True
+    current = priority + "\n    bool plain = false;"
     assert build_nr_bridge.needs_host_patch(current) is False
     assert build_nr_bridge.has_older_host_patch(current) is False
     assert build_nr_bridge.has_older_host_patch("struct Context {\n};") is False
+
+
+def test_bridge_dll_name():
+    assert build_nr_bridge.bridge_dll_name("rdna3") == "acu_nr_bridge.dll"
+    assert build_nr_bridge.bridge_dll_name("rdna4") == "acu_nr_bridge-rdna4.dll"
 
 
 def test_install_nr():
@@ -368,6 +379,7 @@ if __name__ == "__main__":
     test_rdna3_defines()
     test_dlssnrw1()
     test_needs_host_patch()
+    test_bridge_dll_name()
     test_install_nr()
     test_write_dlssnrw1()
     test_small_records()

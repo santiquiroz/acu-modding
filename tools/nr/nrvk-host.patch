@@ -1,11 +1,11 @@
 diff --git a/linux/src/core/nrvk.hpp b/linux/src/core/nrvk.hpp
-index 5044515..87ddce9 100644
+index 5044515..9f2c1ab 100644
 --- a/linux/src/core/nrvk.hpp
 +++ b/linux/src/core/nrvk.hpp
 @@ -62,6 +62,16 @@ inline void check(VkResult r, const char* what) {
  }
  #define NRVK_CHECK(expr) ::nrvk::check((expr), #expr)
- 
+
 +inline bool device_has_extension(VkPhysicalDevice physical, const char* name) {
 +    uint32_t n = 0;
 +    vkEnumerateDeviceExtensionProperties(physical, nullptr, &n, nullptr);
@@ -19,7 +19,7 @@ index 5044515..87ddce9 100644
  struct Buffer {
      VkBuffer handle{};
      VkDeviceMemory memory{};
-@@ -106,6 +116,14 @@ struct Context {
+@@ -106,6 +116,15 @@ struct Context {
      float timestamp_period{};
      std::string gpu_name, driver_name;
      bool device_local_host_visible = false;
@@ -28,6 +28,7 @@ index 5044515..87ddce9 100644
 +    bool want_luid = false;
 +    uint8_t luid[VK_LUID_SIZE]{};
 +    bool async_compute = false;
++    bool plain = false;
 +    std::string queue_priority_request; // empty: high
 +    std::string queue_priority = "default";
 +    VkQueue queue2{};
@@ -54,72 +55,83 @@ index 5044515..87ddce9 100644
              if (!want) continue;
              if (physical) throw std::runtime_error("more than one candidate GPU; set NR_GPU");
              physical = devices[i];
-@@ -184,6 +209,7 @@ struct Context {
-         f12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
-         f12.storageBuffer8BitAccess = VK_TRUE; f12.shaderFloat16 = VK_TRUE;
-         f12.shaderInt8 = VK_TRUE; f12.vulkanMemoryModel = VK_TRUE;
-+        f12.timelineSemaphore = timeline_semaphore ? VK_TRUE : VK_FALSE;
-         f13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
-         f13.subgroupSizeControl = VK_TRUE;
-         // Core in 1.3 and still an opt-in feature: without it
-@@ -213,13 +239,42 @@ struct Context {
-         std::vector<VkQueueFamilyProperties> queues(qcount);
-         vkGetPhysicalDeviceQueueFamilyProperties(physical, &qcount, queues.data());
-         family = qcount;
--        for (uint32_t i = 0; i < qcount; ++i)
--            if (queues[i].queueFlags & VK_QUEUE_COMPUTE_BIT) { family = i; break; }
--        if (family == qcount) throw std::runtime_error("no compute queue family");
-+        if (async_compute) {
-+            for (uint32_t i = 0; i < qcount; ++i)
-+                if ((queues[i].queueFlags & VK_QUEUE_COMPUTE_BIT) &&
-+                    !(queues[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) && queues[i].queueCount >= 2) {
-+                    family = i;
-+                    break;
-+                }
-+            if (family == qcount)
-+                throw std::runtime_error("no compute-only queue family with two queues");
-+        } else {
-+            for (uint32_t i = 0; i < qcount; ++i)
-+                if (queues[i].queueFlags & VK_QUEUE_COMPUTE_BIT) { family = i; break; }
-+            if (family == qcount) throw std::runtime_error("no compute queue family");
+@@ -176,7 +201,8 @@ struct Context {
+         if (!physical) throw std::runtime_error(NR_ARCH_RDNA3 ? "no AMD GPU found; set NR_GPU"
+                                                               : "RX 9070 XT (1002:7550) not found; set NR_GPU");
+
+-        require_matrix_config();
++        if (!plain)
++            require_matrix_config();
+
+         VkPhysicalDeviceCooperativeMatrixFeaturesKHR coop{
+             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
+@@ -197,8 +223,11 @@ struct Context {
+             {bool(f13.subgroupSizeControl),           "subgroupSizeControl"},
+             {bool(f11.storageBuffer16BitAccess),      "storageBuffer16BitAccess"},
+         };
+-        for (const auto& r : required)
+-            if (!r.have) throw std::runtime_error(std::string("device feature missing: ") + r.name);
++        // Plain (the bridge's game-GPU context, which never runs the network): no feature is required.
++        if (!plain) {
++            for (const auto& r : required)
++                if (!r.have) throw std::runtime_error(std::string("device feature missing: ") + r.name);
 +        }
- 
--        float priority = 1.0f;
-+        float priorities[2] = {1.0f, 1.0f};
-         VkDeviceQueueCreateInfo qi{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
--        qi.queueFamilyIndex = family; qi.queueCount = 1; qi.pQueuePriorities = &priority;
-+        qi.queueFamilyIndex = family;
-+        qi.queueCount = async_compute ? 2u : 1u;
-+        qi.pQueuePriorities = priorities;
-+        // acu-modding: inside a game that caps its frame rate, the network's queues at the default priority ran
-+        // 40-50x slower (Windows, RX 7800 XT); HIGH keeps them at full speed. NRVK_QUEUE_PRIORITY=off|low|medium|
-+        // high|realtime overrides queue_priority_request.
-+        VkDeviceQueueGlobalPriorityCreateInfoKHR gprio{VK_STRUCTURE_TYPE_DEVICE_QUEUE_GLOBAL_PRIORITY_CREATE_INFO_KHR};
-+        const char* gprio_env = std::getenv("NRVK_QUEUE_PRIORITY");
-+        const std::string gprio_name = gprio_env && *gprio_env      ? std::string(gprio_env)
-+                                     : !queue_priority_request.empty() ? queue_priority_request
-+                                                                       : std::string("high");
-+        const bool want_gprio = gprio_name != "off" && device_has_extension(physical, VK_KHR_GLOBAL_PRIORITY_EXTENSION_NAME);
-+        if (want_gprio) {
-+            gprio.globalPriority = gprio_name == "low" ? VK_QUEUE_GLOBAL_PRIORITY_LOW_KHR
-+                                 : gprio_name == "medium" ? VK_QUEUE_GLOBAL_PRIORITY_MEDIUM_KHR
-+                                 : gprio_name == "realtime" ? VK_QUEUE_GLOBAL_PRIORITY_REALTIME_KHR
-+                                 : VK_QUEUE_GLOBAL_PRIORITY_HIGH_KHR;
-+            qi.pNext = &gprio;
+
+         // Enable exactly what is used, not everything the query returned.
+         coop = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
+@@ -218,6 +247,17 @@ struct Context {
+         // "storage buffer" where the legacy mask can only say "shader read".
+         f13.synchronization2 = VK_TRUE;
+         coop.pNext = &fp8; fp8.pNext = &f11; f11.pNext = &f12; f12.pNext = &f13;
++        // Plain: only the timeline semaphore, for the bridge's own submits; the network runs elsewhere.
++        if (plain) {
++            coop = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR};
++            fp8 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT8_FEATURES_EXT};
++            f11 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
++            f12 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
++            f12.timelineSemaphore = timeline_semaphore ? VK_TRUE : VK_FALSE;
++            f13 = {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
++            coop.pNext = &fp8; fp8.pNext = &f11; f11.pNext = &f12; f12.pNext = &f13;
 +        }
+
+         VkPhysicalDeviceSubgroupSizeControlProperties sg{
+             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES};
+@@ -240,6 +280,42 @@ struct Context {
+         // acu-modding: inside a game that caps its frame rate, the network's queues at the default priority ran
+         // 40-50x slower (Windows, RX 7800 XT); HIGH keeps them at full speed. NRVK_QUEUE_PRIORITY=off|low|medium|
+         // high|realtime overrides queue_priority_request.
+         VkDeviceQueueGlobalPriorityCreateInfoKHR gprio{VK_STRUCTURE_TYPE_DEVICE_QUEUE_GLOBAL_PRIORITY_CREATE_INFO_KHR};
+         const char* gprio_env = std::getenv("NRVK_QUEUE_PRIORITY");
+         const std::string gprio_name = gprio_env && *gprio_env      ? std::string(gprio_env)
+                                      : !queue_priority_request.empty() ? queue_priority_request
+                                                                        : std::string("high");
+         const bool want_gprio = gprio_name != "off" && device_has_extension(physical, VK_KHR_GLOBAL_PRIORITY_EXTENSION_NAME);
+         if (want_gprio) {
+             gprio.globalPriority = gprio_name == "low" ? VK_QUEUE_GLOBAL_PRIORITY_LOW_KHR
+                                  : gprio_name == "medium" ? VK_QUEUE_GLOBAL_PRIORITY_MEDIUM_KHR
+                                  : gprio_name == "realtime" ? VK_QUEUE_GLOBAL_PRIORITY_REALTIME_KHR
+                                  : VK_QUEUE_GLOBAL_PRIORITY_HIGH_KHR;
+             qi.pNext = &gprio;
+         }
          // Shared-memory blocks (GL_EXT_shared_memory_block) let a kernel
          // alias two LDS arrays whose lifetimes do not overlap; the C=256 fused
          // upsample body uses it to fit two workgroups a CU. Enabled when the
-@@ -269,6 +324,8 @@ struct Context {
+@@ -269,6 +345,8 @@ struct Context {
                  pipeline_robustness = true;
              }
          }
-+        ext_list.insert(ext_list.end(), extra_extensions.begin(), extra_extensions.end());
-+        if (want_gprio) ext_list.push_back(VK_KHR_GLOBAL_PRIORITY_EXTENSION_NAME);
++        // Plain: only what the bridge's own code needs (imports, submits, its four compute shaders).
++        if (plain) {
++            ext_list = extra_extensions;
++            if (want_gprio) ext_list.push_back(VK_KHR_GLOBAL_PRIORITY_EXTENSION_NAME);
++        } else {
+         ext_list.insert(ext_list.end(), extra_extensions.begin(), extra_extensions.end());
+         if (want_gprio) ext_list.push_back(VK_KHR_GLOBAL_PRIORITY_EXTENSION_NAME);
++        }
          di.enabledExtensionCount = uint32_t(ext_list.size()); di.ppEnabledExtensionNames = ext_list.data();
  #if NR_INT4
          // int4 mixed: pipeline binaries for the int4 pipelines (Kernel::create rewrites their WMMA opcode in a
-@@ -295,8 +352,23 @@ struct Context {
+@@ -295,8 +371,23 @@ struct Context {
          }
          di.enabledExtensionCount = uint32_t(exts_i4.size()); di.ppEnabledExtensionNames = exts_i4.data();
  #endif
@@ -143,4 +155,3 @@ index 5044515..87ddce9 100644
 +            vkGetDeviceQueue(device, family, 1, &queue2);
          vkGetPhysicalDeviceMemoryProperties(physical, &mem);
      }
- 

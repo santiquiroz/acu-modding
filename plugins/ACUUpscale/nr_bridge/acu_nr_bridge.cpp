@@ -13,7 +13,9 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
@@ -101,12 +103,38 @@ NetSize pick_network_size(uint32_t w, uint32_t h, uint32_t askW, uint32_t askH) 
 
 constexpr uint32_t kConfigSizeBeforePriority = offsetof(AcuNrConfig, queuePriority);
 
+// sizeof(AcuNrConfig) before networkLuidLow/High: the end of queuePriority rounded up to the struct's alignment.
+constexpr uint32_t kConfigSizeBeforeNetworkLuid = uint32_t(
+    (offsetof(AcuNrConfig, networkLuidLow) + alignof(AcuNrConfig) - 1) / alignof(AcuNrConfig) * alignof(AcuNrConfig));
+
 bool config_size_supported(uint32_t size) {
-    return size == sizeof(AcuNrConfig) || size == kConfigSizeBeforePriority;
+    return size == sizeof(AcuNrConfig) || size == kConfigSizeBeforeNetworkLuid || size == kConfigSizeBeforePriority;
 }
 
 int32_t config_queue_priority(const AcuNrConfig* config) {
-    return config->size == sizeof(AcuNrConfig) ? config->queuePriority : 0;
+    return config->size >= kConfigSizeBeforeNetworkLuid ? config->queuePriority : 0;
+}
+
+LUID config_network_luid(const AcuNrConfig* config) {
+    LUID luid{};
+    if (config->size >= offsetof(AcuNrConfig, networkLuidHigh) + sizeof(config->networkLuidHigh)) {
+        luid.LowPart = config->networkLuidLow;
+        luid.HighPart = config->networkLuidHigh;
+    }
+    return luid;
+}
+
+bool luid_is_zero(const LUID& luid) {
+    return luid.LowPart == 0 && luid.HighPart == 0;
+}
+
+bool same_luid(const LUID& a, const LUID& b) {
+    return a.LowPart == b.LowPart && a.HighPart == b.HighPart;
+}
+
+bool force_relay_env() {
+    const char* v = std::getenv("ACU_NR_FORCE_RELAY");
+    return v && std::strcmp(v, "1") == 0;
 }
 
 std::string queue_priority_name(int32_t priority) {
@@ -228,6 +256,55 @@ struct AcuNr {
     VkFence jobFences[2]{};
     uint64_t frames = 0;
     std::unique_ptr<nr::Runtime> runtime;
+    LUID networkLuid{};
+    bool relay = false;
+    nrvk::Context netCtx;
+    nrvk::Context::Image netColour{};
+    nrvk::Context::Image netMotion{};
+    nrvk::Context::Image netDepth{};
+    struct StageBuf {
+        VkBuffer handle = VK_NULL_HANDLE;
+        VkDeviceMemory memory = VK_NULL_HANDLE;
+        void* mapped = nullptr;
+        VkDeviceSize bytes = 0;
+        bool coherent = false;
+    };
+    StageBuf upA{};
+    StageBuf upB{};
+    StageBuf downB{};
+    StageBuf downA{};
+    VkDeviceSize upColourBytes = 0;
+    VkDeviceSize upMotionOff = 0;
+    VkDeviceSize upMotionBytes = 0;
+    VkDeviceSize upDepthOff = 0;
+    VkDeviceSize upDepthBytes = 0;
+    VkDeviceSize downColourBytes = 0;
+    VkCommandPool relayNetPool = VK_NULL_HANDLE;
+    VkCommandPool relayCtxPool = VK_NULL_HANDLE;
+    VkCommandBuffer relayNetCmd = VK_NULL_HANDLE;
+    VkCommandBuffer relayCtxCmd = VK_NULL_HANDLE;
+    VkFence relayNetFence = VK_NULL_HANDLE;
+    std::thread relayThread;
+    std::mutex relayMutex;
+    std::condition_variable relayCv;
+    bool relayPending = false;
+    bool relayStop = false;
+    struct RelayJob {
+        uint64_t q0Sig = 0;
+        uint64_t jobSig = 0;
+        int slot = 0;
+        uint64_t fence = 0;
+        bool reset = false;
+        int32_t depthInverted = 0;
+        float intensity = 1.0f;
+    };
+    RelayJob relayJob{};
+    std::atomic<bool> relayFailed{false};
+    std::string relayError;
+    std::mutex submitMutex;
+    std::atomic<float> netMs{0.0f};
+    std::atomic<uint64_t> relayWallUs{0};
+    std::atomic<uint64_t> relayWallCount{0};
 };
 namespace {
 
@@ -500,51 +577,48 @@ nr::ColourFrame colour_frame(VkImage image, VkFormat format, VkImageUsageFlags u
     return f;
 }
 
-void warm_up(AcuNr* nr) {
+nr::EngineFrame engine_frame(VkImage colour, VkImage motion, VkImage depth, uint32_t w, uint32_t h,
+    bool reset, int32_t depthInverted) {
+    nr::EngineFrame ef;
+    ef.colour = colour_frame(colour, kNetColourFormat, kNetUsage, w, h);
+    ef.motion = colour_frame(motion, kMotionFormat, kNetUsage, w, h);
+    ef.depth = colour_frame(depth, kDepthFormat, kNetUsage, w, h);
+    ef.motion_scale_x = 1.0f;
+    ef.motion_scale_y = 1.0f;
+    ef.depth_inverted = depthInverted != 0;
+    ef.reset = reset;
+    ef.feature = 1;
+    return ef;
+}
+
+nr::Controls engine_controls(float intensity) {
+    nr::Controls c;
+    c.intensity = intensity;
+    c.reuse_every = 0;
+    return c;
+}
+
+void warm_up(nrvk::Context& ctx, nr::Runtime* runtime, uint32_t w, uint32_t h) {
     // Private images: the game writes the shared ones concurrently.
-    nrvk::Context::Image privColour = nr->ctx.image(nr->netW, nr->netH, kNetColourFormat, true, true, true);
-    nrvk::Context::Image privDepth = nr->ctx.image(nr->netW, nr->netH, kDepthFormat, true, true, true);
-    nrvk::Context::Image privMotion = nr->ctx.image(nr->netW, nr->netH, kMotionFormat, true, true, true);
+    nrvk::Context::Image privColour = ctx.image(w, h, kNetColourFormat, true, true, true);
+    nrvk::Context::Image privDepth = ctx.image(w, h, kDepthFormat, true, true, true);
+    nrvk::Context::Image privMotion = ctx.image(w, h, kMotionFormat, true, true, true);
     try {
-        nr::EngineFrame ef;
-        ef.colour.image = privColour.handle;
-        ef.colour.format = kNetColourFormat;
-        ef.colour.width = nr->netW;
-        ef.colour.height = nr->netH;
-        ef.colour.before = privColour.layout;
-        ef.colour.after = privColour.layout;
-        ef.colour.usage = kNetUsage;
-        ef.motion.image = privMotion.handle;
-        ef.motion.format = kMotionFormat;
-        ef.motion.width = nr->netW;
-        ef.motion.height = nr->netH;
-        ef.motion.before = privMotion.layout;
-        ef.motion.after = privMotion.layout;
-        ef.motion.usage = kNetUsage;
-        ef.depth.image = privDepth.handle;
-        ef.depth.format = kDepthFormat;
-        ef.depth.width = nr->netW;
-        ef.depth.height = nr->netH;
-        ef.depth.before = privDepth.layout;
-        ef.depth.after = privDepth.layout;
-        ef.depth.usage = kNetUsage;
-        ef.motion_scale_x = 1.0f;
-        ef.motion_scale_y = 1.0f;
-        ef.reset = true;
-        ef.feature = 1;
-        nr::Controls c;
-        c.intensity = 1.0f;
-        c.reuse_every = 0;
-        nr->ctx.one_shot([&](VkCommandBuffer cmd) { nr->runtime->record_engine(cmd, ef, c); });
+        nr::EngineFrame ef = engine_frame(privColour.handle, privMotion.handle, privDepth.handle, w, h, true, 0);
+        ef.colour.before = ef.colour.after = privColour.layout;
+        ef.motion.before = ef.motion.after = privMotion.layout;
+        ef.depth.before = ef.depth.after = privDepth.layout;
+        nr::Controls c = engine_controls(1.0f);
+        ctx.one_shot([&](VkCommandBuffer cmd) { runtime->record_engine(cmd, ef, c); });
     } catch (...) {
-        nr->ctx.destroy(privColour);
-        nr->ctx.destroy(privDepth);
-        nr->ctx.destroy(privMotion);
+        ctx.destroy(privColour);
+        ctx.destroy(privDepth);
+        ctx.destroy(privMotion);
         throw;
     }
-    nr->ctx.destroy(privColour);
-    nr->ctx.destroy(privDepth);
-    nr->ctx.destroy(privMotion);
+    ctx.destroy(privColour);
+    ctx.destroy(privDepth);
+    ctx.destroy(privMotion);
 }
 
 void check_net_format(VkPhysicalDevice physical, VkFormat format, const char* name) {
@@ -1252,18 +1326,9 @@ void record_current(AcuNr* nr, VkCommandBuffer cmd) {
 }
 
 void record_job_engine(AcuNr* nr, VkCommandBuffer cmd, int p, bool hasHistory, const AcuNrFrame* frame) {
-    nr::EngineFrame ef;
-    ef.colour = colour_frame(nr->out[p].handle, kNetColourFormat, kNetUsage, nr->netW, nr->netH);
-    ef.motion = colour_frame(nr->snapMotion.handle, kMotionFormat, kNetUsage, nr->netW, nr->netH);
-    ef.depth = colour_frame(nr->snapDepth.handle, kDepthFormat, kNetUsage, nr->netW, nr->netH);
-    ef.motion_scale_x = 1.0f;
-    ef.motion_scale_y = 1.0f;
-    ef.depth_inverted = frame->depthInverted != 0;
-    ef.reset = nr->needReset || !hasHistory;
-    ef.feature = 1;
-    nr::Controls c;
-    c.intensity = frame->intensity;
-    c.reuse_every = 0;
+    nr::EngineFrame ef = engine_frame(nr->out[p].handle, nr->snapMotion.handle, nr->snapDepth.handle, nr->netW,
+        nr->netH, nr->needReset || !hasHistory, frame->depthInverted);
+    nr::Controls c = engine_controls(frame->intensity);
     nr->runtime->record_engine(cmd, ef, c);
 }
 
@@ -1398,9 +1463,334 @@ void build_ring(AcuNr* nr) {
     nr->jobTimeline = make_timeline(nr->ctx.device);
 }
 
+VkDeviceSize round256(VkDeviceSize n) {
+    return (n + 255) & ~VkDeviceSize(255);
+}
+
+void relay_layout(AcuNr* nr) {
+    nr->upColourBytes = VkDeviceSize(nr->netW) * nr->netH * 16;
+    nr->upMotionBytes = VkDeviceSize(nr->netW) * nr->netH * 4;
+    nr->upDepthBytes = nr->upMotionBytes;
+    nr->upMotionOff = round256(nr->upColourBytes);
+    nr->upDepthOff = round256(nr->upMotionOff + nr->upMotionBytes);
+    nr->downColourBytes = nr->upColourBytes;
+}
+
+AcuNr::StageBuf make_stage(nrvk::Context& ctx, VkDeviceSize bytes, bool preferCached) {
+    AcuNr::StageBuf s;
+    s.bytes = bytes;
+    VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bi.size = bytes;
+    bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    if (vkCreateBuffer(ctx.device, &bi, nullptr, &s.handle) != VK_SUCCESS)
+        throw std::runtime_error("could not create a relay staging buffer");
+    VkMemoryRequirements req{};
+    vkGetBufferMemoryRequirements(ctx.device, s.handle, &req);
+    const VkMemoryPropertyFlags want =
+        preferCached ? VK_MEMORY_PROPERTY_HOST_CACHED_BIT : VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    uint32_t type = ctx.mem.memoryTypeCount;
+    for (uint32_t i = 0; i < ctx.mem.memoryTypeCount && type == ctx.mem.memoryTypeCount; ++i)
+        if ((req.memoryTypeBits & (1u << i)) &&
+            (ctx.mem.memoryTypes[i].propertyFlags &
+                (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | want)) ==
+                (VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | want))
+            type = i;
+    for (uint32_t i = 0; i < ctx.mem.memoryTypeCount && type == ctx.mem.memoryTypeCount; ++i)
+        if ((req.memoryTypeBits & (1u << i)) &&
+            (ctx.mem.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT))
+            type = i;
+    if (type == ctx.mem.memoryTypeCount) {
+        vkDestroyBuffer(ctx.device, s.handle, nullptr);
+        throw std::runtime_error("no host-visible memory type for a relay staging buffer");
+    }
+    s.coherent = (ctx.mem.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
+    VkMemoryAllocateInfo alloc{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    alloc.allocationSize = req.size;
+    alloc.memoryTypeIndex = type;
+    if (vkAllocateMemory(ctx.device, &alloc, nullptr, &s.memory) != VK_SUCCESS) {
+        vkDestroyBuffer(ctx.device, s.handle, nullptr);
+        throw std::runtime_error("could not allocate a relay staging buffer");
+    }
+    if (vkBindBufferMemory(ctx.device, s.handle, s.memory, 0) != VK_SUCCESS ||
+        vkMapMemory(ctx.device, s.memory, 0, bytes, 0, &s.mapped) != VK_SUCCESS) {
+        vkFreeMemory(ctx.device, s.memory, nullptr);
+        vkDestroyBuffer(ctx.device, s.handle, nullptr);
+        throw std::runtime_error("could not map a relay staging buffer");
+    }
+    std::memset(s.mapped, 0, size_t(bytes));
+    return s;
+}
+
+void destroy_stage(VkDevice device, AcuNr::StageBuf& s) {
+    if (!device)
+        return;
+    if (s.mapped)
+        vkUnmapMemory(device, s.memory);
+    if (s.handle)
+        vkDestroyBuffer(device, s.handle, nullptr);
+    if (s.memory)
+        vkFreeMemory(device, s.memory, nullptr);
+    s = AcuNr::StageBuf{};
+}
+
+void invalidate_stage(VkDevice device, AcuNr::StageBuf& s) {
+    if (s.coherent || !s.mapped)
+        return;
+    VkMappedMemoryRange r{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
+    r.memory = s.memory;
+    // bytes is not a multiple of nonCoherentAtomSize, so only WHOLE_SIZE is a valid range here.
+    r.size = VK_WHOLE_SIZE;
+    vkInvalidateMappedMemoryRanges(device, 1, &r);
+}
+
+void flush_stage(VkDevice device, AcuNr::StageBuf& s) {
+    if (s.coherent || !s.mapped)
+        return;
+    VkMappedMemoryRange r{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
+    r.memory = s.memory;
+    // bytes is not a multiple of nonCoherentAtomSize, so only WHOLE_SIZE is a valid range here.
+    r.size = VK_WHOLE_SIZE;
+    vkFlushMappedMemoryRanges(device, 1, &r);
+}
+
+void barrier_host_read(VkCommandBuffer cmd) {
+    VkMemoryBarrier b{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    b.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+    b.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &b, 0,
+        nullptr, 0, nullptr);
+}
+
+VkResult submit_locked(AcuNr* nr, VkQueue queue, const VkSubmitInfo* si, VkFence fence) {
+    std::lock_guard<std::mutex> lk(nr->submitMutex);
+    return vkQueueSubmit(queue, 1, si, fence);
+}
+
+void copy_image_to_up(AcuNr* nr, VkCommandBuffer cmd, int p) {
+    VkBufferImageCopy regions[3]{};
+    for (int i = 0; i < 3; ++i) {
+        regions[i].imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        regions[i].imageExtent = {nr->netW, nr->netH, 1};
+    }
+    regions[0].bufferOffset = 0;
+    regions[1].bufferOffset = nr->upMotionOff;
+    regions[2].bufferOffset = nr->upDepthOff;
+    vkCmdCopyImageToBuffer(cmd, nr->out[p].handle, VK_IMAGE_LAYOUT_GENERAL, nr->upA.handle, 1, &regions[0]);
+    vkCmdCopyImageToBuffer(cmd, nr->snapMotion.handle, VK_IMAGE_LAYOUT_GENERAL, nr->upA.handle, 1, &regions[1]);
+    vkCmdCopyImageToBuffer(cmd, nr->snapDepth.handle, VK_IMAGE_LAYOUT_GENERAL, nr->upA.handle, 1, &regions[2]);
+}
+
+void record_relay_net(AcuNr* nr, VkCommandBuffer cmd, const AcuNr::RelayJob& job) {
+    mem_barrier(cmd);
+    VkBufferImageCopy regions[3]{};
+    for (int i = 0; i < 3; ++i) {
+        regions[i].imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        regions[i].imageExtent = {nr->netW, nr->netH, 1};
+    }
+    regions[0].bufferOffset = 0;
+    regions[1].bufferOffset = nr->upMotionOff;
+    regions[2].bufferOffset = nr->upDepthOff;
+    vkCmdCopyBufferToImage(cmd, nr->upB.handle, nr->netColour.handle, VK_IMAGE_LAYOUT_GENERAL, 1, &regions[0]);
+    vkCmdCopyBufferToImage(cmd, nr->upB.handle, nr->netMotion.handle, VK_IMAGE_LAYOUT_GENERAL, 1, &regions[1]);
+    vkCmdCopyBufferToImage(cmd, nr->upB.handle, nr->netDepth.handle, VK_IMAGE_LAYOUT_GENERAL, 1, &regions[2]);
+    mem_barrier(cmd);
+    nr::EngineFrame ef = engine_frame(nr->netColour.handle, nr->netMotion.handle, nr->netDepth.handle, nr->netW,
+        nr->netH, job.reset, job.depthInverted);
+    nr::Controls c = engine_controls(job.intensity);
+    nr->runtime->record_engine(cmd, ef, c);
+    mem_barrier(cmd);
+    VkBufferImageCopy down{};
+    down.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    down.imageExtent = {nr->netW, nr->netH, 1};
+    vkCmdCopyImageToBuffer(cmd, nr->netColour.handle, VK_IMAGE_LAYOUT_GENERAL, nr->downB.handle, 1, &down);
+    barrier_host_read(cmd);
+}
+
+void record_relay_ctx(AcuNr* nr, VkCommandBuffer cmd, int slot) {
+    mem_barrier(cmd);
+    VkBufferImageCopy down{};
+    down.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    down.imageExtent = {nr->netW, nr->netH, 1};
+    vkCmdCopyBufferToImage(cmd, nr->downA.handle, nr->out[slot].handle, VK_IMAGE_LAYOUT_GENERAL, 1, &down);
+    mem_barrier(cmd);
+}
+
+void relay_fail(AcuNr* nr, const AcuNr::RelayJob& job, const std::string& what) {
+    {
+        std::lock_guard<std::mutex> lk(nr->relayMutex);
+        nr->relayError = what;
+        nr->relayFailed.store(true);
+    }
+    VkSemaphoreSignalInfo sig{VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO};
+    sig.semaphore = nr->jobTimeline;
+    sig.value = job.jobSig;
+    vkSignalSemaphore(nr->ctx.device, &sig);
+    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    std::lock_guard<std::mutex> lk(nr->submitMutex);
+    vkQueueSubmit(nr->ctx.queue2, 1, &si, nr->jobFences[job.fence]);
+}
+
+bool relay_begin(AcuNr* nr, VkCommandBuffer cmd) {
+    if (vkResetCommandBuffer(cmd, 0) != VK_SUCCESS)
+        return false;
+    VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    return vkBeginCommandBuffer(cmd, &bi) == VK_SUCCESS;
+}
+
+void relay_main(AcuNr* nr) {
+    for (;;) {
+        AcuNr::RelayJob job{};
+        {
+            std::unique_lock<std::mutex> lk(nr->relayMutex);
+            nr->relayCv.wait(lk, [&] { return nr->relayStop || nr->relayPending; });
+            if (nr->relayStop)
+                return;
+            job = nr->relayJob;
+            nr->relayPending = false;
+        }
+        const auto wall0 = std::chrono::steady_clock::now();
+        VkSemaphoreWaitInfo wi{VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
+        wi.semaphoreCount = 1;
+        wi.pSemaphores = &nr->q0Timeline;
+        wi.pValues = &job.q0Sig;
+        if (vkWaitSemaphores(nr->ctx.device, &wi, 2000000000ull) != VK_SUCCESS) {
+            relay_fail(nr, job, "relay: the game-GPU upload never completed");
+            continue;
+        }
+        invalidate_stage(nr->ctx.device, nr->upA);
+        std::memcpy(nr->upB.mapped, nr->upA.mapped, size_t(nr->upB.bytes));
+        flush_stage(nr->netCtx.device, nr->upB);
+        if (!relay_begin(nr, nr->relayNetCmd)) {
+            relay_fail(nr, job, "relay: could not begin the network command buffer");
+            continue;
+        }
+        try {
+            record_relay_net(nr, nr->relayNetCmd, job);
+        } catch (const std::exception& e) {
+            relay_fail(nr, job, e.what());
+            continue;
+        } catch (...) {
+            relay_fail(nr, job, "relay: network record failed");
+            continue;
+        }
+        if (vkEndCommandBuffer(nr->relayNetCmd) != VK_SUCCESS) {
+            relay_fail(nr, job, "relay: could not close the network command buffer");
+            continue;
+        }
+        vkResetFences(nr->netCtx.device, 1, &nr->relayNetFence);
+        VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        si.commandBufferCount = 1;
+        si.pCommandBuffers = &nr->relayNetCmd;
+        if (vkQueueSubmit(nr->netCtx.queue, 1, &si, nr->relayNetFence) != VK_SUCCESS) {
+            relay_fail(nr, job, "relay: network submit failed");
+            continue;
+        }
+        if (vkWaitForFences(nr->netCtx.device, 1, &nr->relayNetFence, VK_TRUE, 2000000000ull) != VK_SUCCESS) {
+            relay_fail(nr, job, "relay: the network job never completed");
+            continue;
+        }
+        nr->netMs.store(nr->runtime->average_gpu_ms());
+        invalidate_stage(nr->netCtx.device, nr->downB);
+        std::memcpy(nr->downA.mapped, nr->downB.mapped, size_t(nr->downColourBytes));
+        flush_stage(nr->ctx.device, nr->downA);
+        if (!relay_begin(nr, nr->relayCtxCmd)) {
+            relay_fail(nr, job, "relay: could not begin the result command buffer");
+            continue;
+        }
+        record_relay_ctx(nr, nr->relayCtxCmd, job.slot);
+        if (vkEndCommandBuffer(nr->relayCtxCmd) != VK_SUCCESS) {
+            relay_fail(nr, job, "relay: could not close the result command buffer");
+            continue;
+        }
+        VkTimelineSemaphoreSubmitInfo ts{VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
+        ts.signalSemaphoreValueCount = 1;
+        ts.pSignalSemaphoreValues = &job.jobSig;
+        VkSubmitInfo ci{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+        ci.pNext = &ts;
+        ci.signalSemaphoreCount = 1;
+        ci.pSignalSemaphores = &nr->jobTimeline;
+        ci.commandBufferCount = 1;
+        ci.pCommandBuffers = &nr->relayCtxCmd;
+        if (submit_locked(nr, nr->ctx.queue2, &ci, nr->jobFences[job.fence]) != VK_SUCCESS) {
+            relay_fail(nr, job, "relay: result submit failed");
+            continue;
+        }
+        const auto wall1 = std::chrono::steady_clock::now();
+        nr->relayWallUs +=
+            uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(wall1 - wall0).count());
+        ++nr->relayWallCount;
+    }
+}
+
+std::string dxgi_adapter_name(const LUID& luid) {
+    IDXGIFactory1* factory = nullptr;
+    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))))
+        return {};
+    std::string name;
+    IDXGIAdapter1* adapter = nullptr;
+    for (UINT i = 0; factory->EnumAdapters1(i, &adapter) != DXGI_ERROR_NOT_FOUND; ++i) {
+        DXGI_ADAPTER_DESC1 d{};
+        adapter->GetDesc1(&d);
+        if (d.AdapterLuid.LowPart == luid.LowPart && d.AdapterLuid.HighPart == luid.HighPart)
+            name = to_utf8(d.Description);
+        adapter->Release();
+    }
+    factory->Release();
+    return name;
+}
+
+void build_relay(AcuNr* nr) {
+    relay_layout(nr);
+    nr->netColour = nr->netCtx.image(nr->netW, nr->netH, kNetColourFormat, true, false, true);
+    nr->netCtx.transition(nr->netColour, VK_IMAGE_LAYOUT_GENERAL);
+    nr->netMotion = nr->netCtx.image(nr->netW, nr->netH, kMotionFormat, true, false, true);
+    nr->netCtx.transition(nr->netMotion, VK_IMAGE_LAYOUT_GENERAL);
+    nr->netDepth = nr->netCtx.image(nr->netW, nr->netH, kDepthFormat, true, false, true);
+    nr->netCtx.transition(nr->netDepth, VK_IMAGE_LAYOUT_GENERAL);
+    const VkDeviceSize upBytes = nr->upDepthOff + nr->upDepthBytes;
+    nr->upA = make_stage(nr->ctx, upBytes, true);
+    nr->upB = make_stage(nr->netCtx, upBytes, false);
+    nr->downB = make_stage(nr->netCtx, nr->downColourBytes, true);
+    nr->downA = make_stage(nr->ctx, nr->downColourBytes, false);
+    VkCommandPoolCreateInfo pi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+    pi.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+    pi.queueFamilyIndex = nr->netCtx.family;
+    if (vkCreateCommandPool(nr->netCtx.device, &pi, nullptr, &nr->relayNetPool) != VK_SUCCESS)
+        throw std::runtime_error("could not create the relay network pool");
+    pi.queueFamilyIndex = nr->ctx.family;
+    if (vkCreateCommandPool(nr->ctx.device, &pi, nullptr, &nr->relayCtxPool) != VK_SUCCESS)
+        throw std::runtime_error("could not create the relay result pool");
+    VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    ai.commandBufferCount = 1;
+    ai.commandPool = nr->relayNetPool;
+    if (vkAllocateCommandBuffers(nr->netCtx.device, &ai, &nr->relayNetCmd) != VK_SUCCESS)
+        throw std::runtime_error("could not allocate the relay network command buffer");
+    ai.commandPool = nr->relayCtxPool;
+    if (vkAllocateCommandBuffers(nr->ctx.device, &ai, &nr->relayCtxCmd) != VK_SUCCESS)
+        throw std::runtime_error("could not allocate the relay result command buffer");
+    VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    if (vkCreateFence(nr->netCtx.device, &fi, nullptr, &nr->relayNetFence) != VK_SUCCESS)
+        throw std::runtime_error("could not create the relay network fence");
+    nr->relayStop = false;
+    nr->relayPending = false;
+    nr->relayThread = std::thread(relay_main, nr);
+}
+
 void release_gpu(AcuNr* nr) {
+    if (nr->relayThread.joinable()) {
+        {
+            std::lock_guard<std::mutex> lk(nr->relayMutex);
+            nr->relayStop = true;
+        }
+        nr->relayCv.notify_all();
+        nr->relayThread.join();
+    }
     if (nr->ctx.device)
         vkDeviceWaitIdle(nr->ctx.device);
+    if (nr->netCtx.device)
+        vkDeviceWaitIdle(nr->netCtx.device);
     nr->runtime.reset();
     if (nr->ctx.device) {
         if (nr->applyPipeline) {
@@ -1555,6 +1945,33 @@ void release_gpu(AcuNr* nr) {
             vkFreeMemory(nr->ctx.device, nr->motionMem, nullptr);
             nr->motionMem = VK_NULL_HANDLE;
         }
+        if (nr->netCtx.device) {
+            if (nr->netColour.handle)
+                nr->netCtx.destroy(nr->netColour);
+            if (nr->netMotion.handle)
+                nr->netCtx.destroy(nr->netMotion);
+            if (nr->netDepth.handle)
+                nr->netCtx.destroy(nr->netDepth);
+            destroy_stage(nr->ctx.device, nr->upA);
+            destroy_stage(nr->ctx.device, nr->downA);
+            destroy_stage(nr->netCtx.device, nr->upB);
+            destroy_stage(nr->netCtx.device, nr->downB);
+            if (nr->relayCtxPool) {
+                vkDestroyCommandPool(nr->ctx.device, nr->relayCtxPool, nullptr);
+                nr->relayCtxPool = VK_NULL_HANDLE;
+                nr->relayCtxCmd = VK_NULL_HANDLE;
+            }
+            if (nr->relayNetPool) {
+                vkDestroyCommandPool(nr->netCtx.device, nr->relayNetPool, nullptr);
+                nr->relayNetPool = VK_NULL_HANDLE;
+                nr->relayNetCmd = VK_NULL_HANDLE;
+            }
+            if (nr->relayNetFence) {
+                vkDestroyFence(nr->netCtx.device, nr->relayNetFence, nullptr);
+                nr->relayNetFence = VK_NULL_HANDLE;
+            }
+            nr->netCtx.destroy();
+        }
         nr->ctx.destroy();
     }
     close_handle(nr->colourHandle);
@@ -1611,10 +2028,20 @@ void release_gpu(AcuNr* nr) {
 void worker_main(AcuNr* nr) {
     try {
         const std::vector<VulkanGpu> gpus = list_vulkan_gpus();
+        const bool wantNet =
+            !luid_is_zero(nr->networkLuid) && !same_luid(nr->networkLuid, nr->adapterLuid);
+        nr->relay = wantNet || force_relay_env();
+        if (wantNet)
+            append_log(nr->logPath,
+                "relé: red en " + luid_hex(reinterpret_cast<const uint8_t*>(&nr->networkLuid)) + ", juego en " +
+                    luid_hex(reinterpret_cast<const uint8_t*>(&nr->adapterLuid)));
+        else if (nr->relay)
+            append_log(nr->logPath, "relé: ACU_NR_FORCE_RELAY=1, red en otro dispositivo de la GPU del juego");
         nr->ctx.want_luid = true;
         choose_vulkan_luid(nr, gpus);
         nr->ctx.timeline_semaphore = true;
         nr->ctx.async_compute = true;
+        nr->ctx.plain = nr->relay;
         nr->ctx.queue_priority_request = queue_priority_name(nr->queuePriority);
         nr->ctx.extra_extensions = {
             VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME, VK_KHR_EXTERNAL_SEMAPHORE_WIN32_EXTENSION_NAME};
@@ -1643,12 +2070,45 @@ void worker_main(AcuNr* nr) {
         settle_imported(nr->ctx, imgs);
         nr->timeline = import_timeline(nr->ctx.device, importSem, nr->fenceHandle);
         close_handle(nr->fenceHandle);
+        if (nr->relay) {
+            const LUID& netLuid = wantNet ? nr->networkLuid : nr->adapterLuid;
+            const uint8_t* asked = reinterpret_cast<const uint8_t*>(&netLuid);
+            const VulkanGpu* netGpu = pick_vulkan_gpu(gpus, asked, dxgi_pci_id(netLuid));
+            if (!netGpu && wantNet) {
+                const std::string name = dxgi_adapter_name(netLuid);
+                append_log(nr->logPath, "red remota pedida: " + luid_hex(asked));
+                log_vulkan_devices(nr, gpus);
+                throw std::runtime_error(
+                    "no Vulkan device for the network GPU (" + (name.empty() ? luid_hex(asked) : name) + ")");
+            }
+            if (netGpu && std::memcmp(netGpu->luid, asked, VK_LUID_SIZE) != 0)
+                append_log(nr->logPath, "red " + luid_hex(asked) + " no está en Vulkan; uso " + netGpu->name +
+                    " luid " + luid_hex(netGpu->luid) + " (mismo id PCI)");
+            std::memcpy(nr->netCtx.luid, netGpu ? netGpu->luid : nr->ctx.luid, VK_LUID_SIZE);
+            nr->netCtx.want_luid = true;
+            nr->netCtx.timeline_semaphore = true;
+            nr->netCtx.queue_priority_request = queue_priority_name(nr->queuePriority);
+            const std::string netName = netGpu ? netGpu->name : dxgi_adapter_name(netLuid);
+            try {
+                nr->netCtx.create();
+            } catch (const std::exception& e) {
+                log_vulkan_devices(nr, gpus);
+                throw std::runtime_error("no Vulkan device for the network GPU (" + netName + "): " + e.what());
+            } catch (...) {
+                log_vulkan_devices(nr, gpus);
+                throw std::runtime_error("no Vulkan device for the network GPU (" + netName + ")");
+            }
+            check_net_format(nr->netCtx.physical, kNetColourFormat, "VK_FORMAT_R32G32B32A32_SFLOAT");
+            check_net_format(nr->netCtx.physical, kEditFormat, "VK_FORMAT_R16G16B16A16_SFLOAT");
+            check_net_format(nr->netCtx.physical, kColourFormat, "VK_FORMAT_R8G8B8A8_UNORM");
+        }
+        nrvk::Context& runCtx = nr->relay ? nr->netCtx : nr->ctx;
         nr::HostDevice host;
-        host.instance = nr->ctx.instance;
-        host.physical = nr->ctx.physical;
-        host.device = nr->ctx.device;
-        host.queue = nr->ctx.queue2;
-        host.queue_family = nr->ctx.family;
+        host.instance = runCtx.instance;
+        host.physical = runCtx.physical;
+        host.device = runCtx.device;
+        host.queue = nr->relay ? runCtx.queue : runCtx.queue2;
+        host.queue_family = runCtx.family;
         std::string root = to_utf8(nr->root);
         nr::RuntimeConfig config;
         config.root = root;
@@ -1663,9 +2123,18 @@ void worker_main(AcuNr* nr) {
         temporal.shaders = root + "/dlssnr-amd/shaders/temporal";
         nr->runtime = std::make_unique<nr::Runtime>(host, config, nr::ControlMaskConfig{}, temporal);
         build_async(nr);
-        warm_up(nr);
+        if (nr->relay)
+            build_relay(nr);
+        warm_up(runCtx, nr->runtime.get(), nr->netW, nr->netH);
         build_ring(nr);
         nr->warmupSecs = secs_since(nr->start);
+        if (nr->relay) {
+            const double mb = double(nr->upDepthOff + nr->upDepthBytes + nr->downColourBytes) / 1048576.0;
+            char rb[192]{};
+            std::snprintf(rb, sizeof rb, "red en %s (relé por memoria del host, %.1f MB por trabajo)",
+                nr->netCtx.gpu_name.c_str(), mb);
+            append_log(nr->logPath, rb);
+        }
         append_log(nr->logPath, "lista (warm-up " + std::to_string(nr->warmupSecs) + " s), red " +
             std::string(nr->network == 1 ? "small" : "original") + ", cola " + nr->ctx.queue_priority);
         nr->state.store(ACU_NR_READY);
@@ -1701,6 +2170,7 @@ AcuNr* acu_nr_create(ID3D12CommandQueue* queue, const AcuNrConfig* config) {
     nr->reuseEvery = config->reuseEvery;
     nr->network = config->network;
     nr->queuePriority = config_queue_priority(config);
+    nr->networkLuid = config_network_luid(config);
     NetSize picked = pick_network_size(config->width, config->height, config->networkWidth, config->networkHeight);
     nr->netW = picked.w;
     nr->netH = picked.h;
@@ -1787,12 +2257,16 @@ const char* acu_nr_status(AcuNr* nr) {
         nr->statusText = "lista (warm-up " + std::to_string(nr->warmupSecs) + " s)";
         return nr->statusText.c_str();
     }
-    float ms = nr->runtime ? nr->runtime->average_gpu_ms() : 0.0f;
+    float ms = nr->relay ? nr->netMs.load() : (nr->runtime ? nr->runtime->average_gpu_ms() : 0.0f);
     char lat[32]{};
     std::string latS = latency_text(nr->latSum, nr->latCount, lat, sizeof lat);
-    char b[128]{};
-    std::snprintf(b, sizeof b, "activa a %ux%u (asíncrona), GPU %.1f ms, latencia %s cuadros", nr->netW, nr->netH,
-        double(ms), latS.c_str());
+    char b[256]{};
+    if (nr->relay)
+        std::snprintf(b, sizeof b, "activa a %ux%u (relé %s), GPU %.1f ms, latencia %s cuadros", nr->netW,
+            nr->netH, nr->netCtx.gpu_name.c_str(), double(ms), latS.c_str());
+    else
+        std::snprintf(b, sizeof b, "activa a %ux%u (asíncrona), GPU %.1f ms, latencia %s cuadros", nr->netW,
+            nr->netH, double(ms), latS.c_str());
     nr->statusText = b;
     return nr->statusText.c_str();
 }
@@ -1802,6 +2276,15 @@ int acu_nr_run(AcuNr* nr, const AcuNrFrame* frame) {
         return 0;
     if (nr->state.load() != ACU_NR_READY)
         return 0;
+    if (nr->relay && nr->relayFailed.load()) {
+        std::string msg;
+        {
+            std::lock_guard<std::mutex> lk(nr->relayMutex);
+            msg = nr->relayError;
+        }
+        fail_nr(nr, msg.empty() ? "relay failed" : msg);
+        return 0;
+    }
     uint64_t t = nr->frames;
     uint64_t slot = t % 3;
     VkFence fence = nr->fences[slot];
@@ -1887,6 +2370,10 @@ int acu_nr_run(AcuNr* nr, const AcuNrFrame* frame) {
             mem_barrier(cmd);
             clear_slot_motion(nr, cmd, p);
             mem_barrier(cmd);
+            if (nr->relay) {
+                copy_image_to_up(nr, cmd, p);
+                barrier_host_read(cmd);
+            }
         }
         if (nr->applied != -1) {
             record_current(nr, cmd);
@@ -1932,7 +2419,7 @@ int acu_nr_run(AcuNr* nr, const AcuNrFrame* frame) {
     si.pCommandBuffers = &cmd;
     si.signalSemaphoreCount = 2;
     si.pSignalSemaphores = sigSems;
-    if (vkQueueSubmit(nr->ctx.queue, 1, &si, fence) != VK_SUCCESS) {
+    if (submit_locked(nr, nr->ctx.queue, &si, fence) != VK_SUCCESS) {
         if (SUCCEEDED(nr->queue->Signal(nr->fence, done)))
             nr->queue->Wait(nr->fence, done);
         fail_nr(nr, "vkQueueSubmit failed");
@@ -1952,45 +2439,62 @@ int acu_nr_run(AcuNr* nr, const AcuNrFrame* frame) {
             fail_nr(nr, "could not reset a job command buffer");
             return 0;
         }
-        VkCommandBufferBeginInfo jbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-        jbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        if (vkBeginCommandBuffer(jcmd, &jbi) != VK_SUCCESS) {
-            fail_nr(nr, "could not begin a job command buffer");
-            return 0;
-        }
-        try {
-            mem_barrier(jcmd);
-            record_job_engine(nr, jcmd, p, hasHistory, frame);
-        } catch (const std::exception& e) {
-            fail_nr(nr, e.what());
-            return 0;
-        } catch (...) {
-            fail_nr(nr, "job record failed");
-            return 0;
-        }
-        if (vkEndCommandBuffer(jcmd) != VK_SUCCESS) {
-            fail_nr(nr, "could not close the job command buffer");
-            return 0;
-        }
         uint64_t jobSig = ++nr->jobValue;
-        VkTimelineSemaphoreSubmitInfo jts{VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
-        jts.waitSemaphoreValueCount = 1;
-        jts.pWaitSemaphoreValues = &q0Sig;
-        jts.signalSemaphoreValueCount = 1;
-        jts.pSignalSemaphoreValues = &jobSig;
-        VkPipelineStageFlags jstage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
-        VkSubmitInfo jsi{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-        jsi.pNext = &jts;
-        jsi.waitSemaphoreCount = 1;
-        jsi.pWaitSemaphores = &nr->q0Timeline;
-        jsi.pWaitDstStageMask = &jstage;
-        jsi.commandBufferCount = 1;
-        jsi.pCommandBuffers = &jcmd;
-        jsi.signalSemaphoreCount = 1;
-        jsi.pSignalSemaphores = &nr->jobTimeline;
-        if (vkQueueSubmit(nr->ctx.queue2, 1, &jsi, jfence) != VK_SUCCESS) {
-            fail_nr(nr, "vkQueueSubmit failed for a network job");
-            return 0;
+        if (nr->relay) {
+            AcuNr::RelayJob job{};
+            job.q0Sig = q0Sig;
+            job.jobSig = jobSig;
+            job.slot = p;
+            job.fence = js;
+            job.reset = nr->needReset || !hasHistory;
+            job.depthInverted = frame->depthInverted;
+            job.intensity = frame->intensity;
+            {
+                std::lock_guard<std::mutex> lk(nr->relayMutex);
+                nr->relayJob = job;
+                nr->relayPending = true;
+            }
+            nr->relayCv.notify_one();
+        } else {
+            VkCommandBufferBeginInfo jbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+            jbi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+            if (vkBeginCommandBuffer(jcmd, &jbi) != VK_SUCCESS) {
+                fail_nr(nr, "could not begin a job command buffer");
+                return 0;
+            }
+            try {
+                mem_barrier(jcmd);
+                record_job_engine(nr, jcmd, p, hasHistory, frame);
+            } catch (const std::exception& e) {
+                fail_nr(nr, e.what());
+                return 0;
+            } catch (...) {
+                fail_nr(nr, "job record failed");
+                return 0;
+            }
+            if (vkEndCommandBuffer(jcmd) != VK_SUCCESS) {
+                fail_nr(nr, "could not close the job command buffer");
+                return 0;
+            }
+            VkTimelineSemaphoreSubmitInfo jts{VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO};
+            jts.waitSemaphoreValueCount = 1;
+            jts.pWaitSemaphoreValues = &q0Sig;
+            jts.signalSemaphoreValueCount = 1;
+            jts.pSignalSemaphoreValues = &jobSig;
+            VkPipelineStageFlags jstage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+            VkSubmitInfo jsi{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+            jsi.pNext = &jts;
+            jsi.waitSemaphoreCount = 1;
+            jsi.pWaitSemaphores = &nr->q0Timeline;
+            jsi.pWaitDstStageMask = &jstage;
+            jsi.commandBufferCount = 1;
+            jsi.pCommandBuffers = &jcmd;
+            jsi.signalSemaphoreCount = 1;
+            jsi.pSignalSemaphores = &nr->jobTimeline;
+            if (vkQueueSubmit(nr->ctx.queue2, 1, &jsi, jfence) != VK_SUCCESS) {
+                fail_nr(nr, "vkQueueSubmit failed for a network job");
+                return 0;
+            }
         }
         nr->jobTarget = jobSig;
         nr->jobInFlight = true;
@@ -2031,12 +2535,20 @@ int acu_nr_run(AcuNr* nr, const AcuNrFrame* frame) {
     }
     ++nr->frames;
     if (nr->frames % 600 == 0) {
-        float ms = nr->runtime->average_gpu_ms();
+        float ms = nr->relay ? nr->netMs.load() : nr->runtime->average_gpu_ms();
         char lat[32]{};
         std::string latS = latency_text(nr->latSum, nr->latCount, lat, sizeof lat);
-        char b[128]{};
-        std::snprintf(b, sizeof b, "runs=%llu jobs=%llu avg GPU %.1f ms latencia %s", (unsigned long long)nr->frames,
-            (unsigned long long)nr->jobValue, double(ms), latS.c_str());
+        char b[192]{};
+        if (nr->relay) {
+            const uint64_t n = nr->relayWallCount.load();
+            const double wms = n ? double(nr->relayWallUs.load()) / double(n) / 1000.0 : 0.0;
+            std::snprintf(b, sizeof b, "runs=%llu jobs=%llu avg GPU %.1f ms latencia %s relevo %.1f ms",
+                (unsigned long long)nr->frames, (unsigned long long)nr->jobValue, double(ms), latS.c_str(),
+                wms);
+        } else {
+            std::snprintf(b, sizeof b, "runs=%llu jobs=%llu avg GPU %.1f ms latencia %s",
+                (unsigned long long)nr->frames, (unsigned long long)nr->jobValue, double(ms), latS.c_str());
+        }
         append_log(nr->logPath, b);
     }
     return 1;

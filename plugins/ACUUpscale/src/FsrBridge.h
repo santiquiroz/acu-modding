@@ -36,6 +36,7 @@ struct Frame
     bool neural = false;
     int neuralReuse = 0;
     int neuralQueuePriority = 0;
+    std::string neuralGpu;
     float neuralIntensity = 1.0f;
     bool neuralSmall = false;
     float neuralReject = 1.0f;

@@ -127,6 +127,9 @@
     <ClCompile Include="src\CameraConstants.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
+    <ClCompile Include="src\NrGpu.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
     <ClCompile Include="src\CameraBufferJitter.cpp" />
     <ClCompile Include="src\RealSwapchain.cpp" />
     <ClCompile Include="src\FramePresenter.cpp" />
@@ -152,6 +155,7 @@
     <ClInclude Include="src\SceneControl.h" />
     <ClInclude Include="src\InnerPointer.h" />
     <ClInclude Include="src\CameraConstants.h" />
+    <ClInclude Include="src\NrGpu.h" />
     <ClInclude Include="src\CameraBufferJitter.h" />
     <ClInclude Include="src\RealSwapchain.h" />
     <ClInclude Include="src\FramePresenter.h" />

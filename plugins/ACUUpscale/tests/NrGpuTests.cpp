@@ -1,0 +1,128 @@
+#include "../src/NrGpu.h"
+
+#include <cstdio>
+#include <string>
+#include <vector>
+
+namespace
+{
+int Fail(const char* message)
+{
+    std::printf("FAIL %s\n", message);
+    return 1;
+}
+
+bool Same(NrGpu::Luid actual, uint32_t low, int32_t high)
+{
+    return actual.low == low && actual.high == high;
+}
+
+NrGpu::Adapter Gpu(const char* name, uint64_t dedicatedBytes, uint32_t low, int32_t high,
+    uint32_t vendor = 0x1002, bool software = false)
+{
+    NrGpu::Adapter adapter;
+    adapter.name = name;
+    adapter.vendor = vendor;
+    adapter.dedicatedBytes = dedicatedBytes;
+    adapter.luidLow = low;
+    adapter.luidHigh = high;
+    adapter.software = software;
+    return adapter;
+}
+
+int TestGameAndOther()
+{
+    const std::vector<NrGpu::Adapter> adapters{
+        Gpu("AMD Radeon RX 7800 XT", 16ull << 30, 11, 0),
+        Gpu("AMD Radeon RX 9070 XT", 16ull << 30, 22, 0),
+        Gpu("AMD Radeon RX 9070", 12ull << 30, 33, 0),
+    };
+    const NrGpu::Luid game{11, 0};
+    if (!Same(NrGpu::PickNetworkGpu(adapters, game, ""), 11, 0))
+    {
+        return Fail("empty value picks the game GPU");
+    }
+    if (!Same(NrGpu::PickNetworkGpu(adapters, game, "game"), 11, 0))
+    {
+        return Fail("game picks the game GPU");
+    }
+    if (!Same(NrGpu::PickNetworkGpu(adapters, game, "other"), 22, 0))
+    {
+        return Fail("other picks the most dedicated memory");
+    }
+    if (!Same(NrGpu::PickNetworkGpu({}, game, "other"), 11, 0))
+    {
+        return Fail("other without candidates falls back to the game GPU");
+    }
+    return 0;
+}
+
+int TestFilters()
+{
+    const std::vector<NrGpu::Adapter> adapters{
+        Gpu("AMD Radeon RX 7800 XT", 16ull << 30, 11, 0),
+        Gpu("Basic Render Driver", 8ull << 30, 22, 0, 0x1414, true),
+        Gpu("NVIDIA GeForce RTX 4070", 12ull << 30, 33, 0, 0x10de),
+        Gpu("AMD Radeon RX 9070 XT", 4ull << 30, 44, 0),
+    };
+    const NrGpu::Luid game{11, 0};
+    if (!Same(NrGpu::PickNetworkGpu(adapters, game, "other"), 44, 0))
+    {
+        return Fail("other skips software, non-AMD and game adapters");
+    }
+    if (!Same(NrGpu::PickNetworkGpu(adapters, game, "rtx"), 11, 0))
+    {
+        return Fail("text matching only a non-AMD adapter falls back to the game GPU");
+    }
+    if (!Same(NrGpu::PickNetworkGpu(adapters, game, "basic_render"), 11, 0))
+    {
+        return Fail("text matching only a software adapter falls back to the game GPU");
+    }
+    return 0;
+}
+
+int TestText()
+{
+    const std::vector<NrGpu::Adapter> adapters{
+        Gpu("AMD Radeon RX 7800 XT", 16ull << 30, 11, 0),
+        Gpu("AMD Radeon RX 9070 XT", 16ull << 30, 22, 0),
+        Gpu("AMD Radeon RX 9070", 16ull << 30, 33, 0),
+    };
+    const NrGpu::Luid game{11, 0};
+    if (!Same(NrGpu::PickNetworkGpu(adapters, game, "9070_XT"), 22, 0))
+    {
+        return Fail("underscore stands for a space");
+    }
+    if (!Same(NrGpu::PickNetworkGpu(adapters, game, "rAdEoN rX 9070"), 22, 0))
+    {
+        return Fail("text match is case-insensitive and first wins");
+    }
+    if (!Same(NrGpu::PickNetworkGpu(adapters, game, "7800"), 11, 0))
+    {
+        return Fail("text matching only the game adapter falls back to the game GPU");
+    }
+    if (!Same(NrGpu::PickNetworkGpu(adapters, game, "vega"), 11, 0))
+    {
+        return Fail("text without match falls back to the game GPU");
+    }
+    return 0;
+}
+}
+
+int main()
+{
+    if (const int failed = TestGameAndOther())
+    {
+        return failed;
+    }
+    if (const int failed = TestFilters())
+    {
+        return failed;
+    }
+    if (const int failed = TestText())
+    {
+        return failed;
+    }
+    std::printf("NrGpuTests OK\n");
+    return 0;
+}

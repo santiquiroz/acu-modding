@@ -20,7 +20,7 @@ import check_rdna3_win
 EXPORTS = ["acu_nr_create", "acu_nr_state", "acu_nr_status", "acu_nr_run", "acu_nr_destroy"]
 
 
-HOST_PATCH_MARKER = "queue_priority_request"
+HOST_PATCH_MARKER = "bool plain"
 
 
 def needs_host_patch(nrvk_text: str) -> bool:
@@ -28,7 +28,8 @@ def needs_host_patch(nrvk_text: str) -> bool:
 
 
 def has_older_host_patch(nrvk_text: str) -> bool:
-    return "bool async_compute" in nrvk_text and needs_host_patch(nrvk_text)
+    older = "bool async_compute" in nrvk_text or "queue_priority_request" in nrvk_text
+    return older and needs_host_patch(nrvk_text)
 
 
 def read_nrvk_or_exit(path, verb):
@@ -102,18 +103,24 @@ def check_exports(dll):
         sys.exit(1)
 
 
+def bridge_dll_name(arch: str) -> str:
+    return "acu_nr_bridge.dll" if arch == "rdna3" else f"acu_nr_bridge-{arch}.dll"
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", type=Path, default=ROOT / "build" / "x64" / "Release")
     ap.add_argument("--test", action="store_true")
+    ap.add_argument("--arch", choices=["rdna3", "rdna4"], default="rdna3",
+                    help="architecture of the GPU that runs the network")
     a = ap.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
     ensure_host_patch()
     check_rdna3_win.prepare_env()
-    defines = check_rdna3_win.rdna3_defines(UPSTREAM / "linux" / "build" / "arch" / "rdna3.sh")
+    defines = check_rdna3_win.rdna3_defines(UPSTREAM / "linux" / "build" / "arch" / f"{a.arch}.sh")
     bridge = ROOT / "plugins" / "ACUUpscale" / "nr_bridge"
     core = UPSTREAM / "linux" / "src" / "core"
-    dll = a.out / "acu_nr_bridge.dll"
+    dll = a.out / bridge_dll_name(a.arch)
     glslang = UPSTREAM / "toolchain" / "glslang" / "bin" / "glslang.exe"
     run(
         [glslang, "-V", "--target-env", "vulkan1.2", "--vn", "kApplyDeltaSpv", "-o",

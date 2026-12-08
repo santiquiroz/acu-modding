@@ -5,6 +5,7 @@
 #include "UpscaleMath.h"
 #include "Common_Plugins/Common_PluginSide.h"
 #include "../nr_bridge/acu_nr_bridge.h"
+#include "NrGpu.h"
 
 #include <d3d11_4.h>
 #include <d3d12.h>
@@ -89,6 +90,7 @@ struct Bridge
     unsigned nrWidth = 0, nrHeight = 0;
     int nrReuse = 0;
     int nrQueuePriority = 0;
+    std::string nrGpu;
     bool nrSmall = false;
     std::wstring nrRoot;
     std::wstring nrLogPath;
@@ -353,7 +355,8 @@ void EnsureNeural(const FsrBridge::Frame& frame)
         return;
     }
     if (g.nr && g.nrWidth == frame.renderWidth && g.nrHeight == frame.renderHeight && g.nrReuse == frame.neuralReuse
-        && g.nrSmall == frame.neuralSmall && g.nrQueuePriority == frame.neuralQueuePriority)
+        && g.nrSmall == frame.neuralSmall && g.nrQueuePriority == frame.neuralQueuePriority
+        && g.nrGpu == frame.neuralGpu)
     {
         return;
     }
@@ -375,12 +378,51 @@ void EnsureNeural(const FsrBridge::Frame& frame)
     config.reuseEvery = frame.neuralReuse;
     config.network = frame.neuralSmall ? 1 : 0;
     config.queuePriority = frame.neuralQueuePriority;
+    {
+        // ID3D12Device has no IDXGIDevice: QueryInterface for it fails and the LUID stayed zero.
+        const LUID gameLuid = g.device12->GetAdapterLuid();
+        std::vector<NrGpu::Adapter> dxgiAdapters;
+        ComPtr<IDXGIFactory1> factory;
+        if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))))
+        {
+            ComPtr<IDXGIAdapter1> enumerated;
+            for (UINT index = 0; factory->EnumAdapters1(index, &enumerated) == S_OK; enumerated.Reset(), ++index)
+            {
+                DXGI_ADAPTER_DESC1 desc{};
+                if (FAILED(enumerated->GetDesc1(&desc)))
+                {
+                    continue;
+                }
+                NrGpu::Adapter adapter;
+                for (const wchar_t* c = desc.Description; *c; ++c)
+                {
+                    adapter.name += static_cast<char>(*c < 128 ? *c : '?');
+                }
+                adapter.vendor = desc.VendorId;
+                adapter.dedicatedBytes = desc.DedicatedVideoMemory;
+                adapter.luidLow = desc.AdapterLuid.LowPart;
+                adapter.luidHigh = desc.AdapterLuid.HighPart;
+                adapter.software = (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0;
+                dxgiAdapters.push_back(adapter);
+            }
+        }
+        const NrGpu::Luid net = NrGpu::PickNetworkGpu(
+            dxgiAdapters, NrGpu::Luid{gameLuid.LowPart, gameLuid.HighPart}, frame.neuralGpu);
+        config.networkLuidLow = net.low;
+        config.networkLuidHigh = net.high;
+        if (!frame.neuralGpu.empty() && frame.neuralGpu != "game" && net.low == gameLuid.LowPart
+            && net.high == gameLuid.HighPart)
+        {
+            Log("FSR neural: nr_gpu=" + frame.neuralGpu + " sin coincidencia: uso la GPU del juego");
+        }
+    }
     g.nr = g.nrCreate(g.queue.Get(), &config);
     g.nrWidth = frame.renderWidth;
     g.nrHeight = frame.renderHeight;
     g.nrReuse = frame.neuralReuse;
     g.nrSmall = frame.neuralSmall;
     g.nrQueuePriority = frame.neuralQueuePriority;
+    g.nrGpu = frame.neuralGpu;
     if (!g.nr)
     {
         g.nrProblem = "no se pudo crear la red neuronal";

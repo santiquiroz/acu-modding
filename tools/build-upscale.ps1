@@ -41,6 +41,13 @@ if ($LASTEXITCODE -ne 0) { throw "InnerPointer tests: compilación falló ($LAST
 & $innerExe
 if ($LASTEXITCODE -ne 0) { throw "InnerPointer tests: fallaron ($LASTEXITCODE)" }
 
+$nrGpuExe = Join-Path $testsOut 'NrGpuTests.exe'
+$nrGpuObj = '/Fo' + $testsOut + '\'
+cl '/nologo' '/std:c++20' '/EHsc' '/W4' '/WX' ('/Fe' + $nrGpuExe) $nrGpuObj "$root\plugins\ACUUpscale\tests\NrGpuTests.cpp" "$root\plugins\ACUUpscale\src\NrGpu.cpp"
+if ($LASTEXITCODE -ne 0) { throw "NrGpu tests: compilación falló ($LASTEXITCODE)" }
+& $nrGpuExe
+if ($LASTEXITCODE -ne 0) { throw "NrGpu tests: fallaron ($LASTEXITCODE)" }
+
 $constantsExe = Join-Path $testsOut 'CameraConstantsTests.exe'
 $constantsObj = '/Fo' + $testsOut + '\'
 cl '/nologo' '/std:c++20' '/EHsc' '/W4' '/WX' ('/Fe' + $constantsExe) $constantsObj "$root\plugins\ACUUpscale\tests\CameraConstantsTests.cpp" "$root\plugins\ACUUpscale\src\CameraConstants.cpp" "$root\plugins\ACUUpscale\src\UpscaleMath.cpp"

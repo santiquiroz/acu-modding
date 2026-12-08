@@ -47,6 +47,11 @@ typedef struct AcuNrConfig
        slower; high keeps it fast there but takes GPU time from a game that already saturates the GPU. The
        NRVK_QUEUE_PRIORITY environment variable overrides it. Absent (older callers' smaller struct): 0. */
     int32_t queuePriority;
+    /* The GPU that runs the network, by adapter LUID (DXGI_ADAPTER_DESC1::AdapterLuid, its two fields). Both zero:
+       the game's GPU, as before. Another GPU: the bridge copies the network's input and result through host memory
+       on every job. Absent (older callers' smaller struct): zero. */
+    uint32_t networkLuidLow;
+    int32_t networkLuidHigh;
 } AcuNrConfig;
 
 typedef struct AcuNrFrame

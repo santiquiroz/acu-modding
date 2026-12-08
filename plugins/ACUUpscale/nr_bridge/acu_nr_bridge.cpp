@@ -2025,11 +2025,25 @@ void release_gpu(AcuNr* nr) {
     }
 }
 
+// The game's card listed under a second DXGI LUID resolves to the game's own Vulkan device: a relay there only
+// costs the copies.
+bool wants_network_gpu(AcuNr* nr, const std::vector<VulkanGpu>& gpus) {
+    if (luid_is_zero(nr->networkLuid) || same_luid(nr->networkLuid, nr->adapterLuid))
+        return false;
+    const uint8_t* asked = reinterpret_cast<const uint8_t*>(&nr->networkLuid);
+    const VulkanGpu* net = pick_vulkan_gpu(gpus, asked, dxgi_pci_id(nr->networkLuid));
+    if (!net || std::memcmp(net->luid, nr->ctx.luid, VK_LUID_SIZE) != 0)
+        return true;
+    append_log(nr->logPath, "red pedida en " + luid_hex(asked) + ", la misma GPU del juego (" + net->name + "): sin relé");
+    return false;
+}
+
 void worker_main(AcuNr* nr) {
     try {
         const std::vector<VulkanGpu> gpus = list_vulkan_gpus();
-        const bool wantNet =
-            !luid_is_zero(nr->networkLuid) && !same_luid(nr->networkLuid, nr->adapterLuid);
+        nr->ctx.want_luid = true;
+        choose_vulkan_luid(nr, gpus);
+        const bool wantNet = wants_network_gpu(nr, gpus);
         nr->relay = wantNet || force_relay_env();
         if (wantNet)
             append_log(nr->logPath,
@@ -2037,8 +2051,6 @@ void worker_main(AcuNr* nr) {
                     luid_hex(reinterpret_cast<const uint8_t*>(&nr->adapterLuid)));
         else if (nr->relay)
             append_log(nr->logPath, "relé: ACU_NR_FORCE_RELAY=1, red en otro dispositivo de la GPU del juego");
-        nr->ctx.want_luid = true;
-        choose_vulkan_luid(nr, gpus);
         nr->ctx.timeline_semaphore = true;
         nr->ctx.async_compute = true;
         nr->ctx.plain = nr->relay;

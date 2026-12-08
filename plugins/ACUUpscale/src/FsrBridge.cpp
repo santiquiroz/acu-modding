@@ -10,6 +10,8 @@
 #include <d3d11_4.h>
 #include <d3d12.h>
 #include <dxgi1_2.h>
+#include <winternl.h>
+#include <d3dkmthk.h>
 #include <wrl/client.h>
 
 #include <array>
@@ -342,6 +344,51 @@ bool LoadNeural()
     return true;
 }
 
+template <typename Fn>
+Fn Gdi32Function(const char* name)
+{
+    const HMODULE gdi32 = GetModuleHandleW(L"gdi32.dll");
+    return gdi32 ? reinterpret_cast<Fn>(GetProcAddress(gdi32, name)) : nullptr;
+}
+
+int64_t PciLocationFromAddress(const D3DKMT_ADAPTERADDRESS& address)
+{
+    if (address.BusNumber > 0xFF || address.DeviceNumber > 31 || address.FunctionNumber > 7)
+    {
+        return -1;
+    }
+    return (int64_t(address.BusNumber) << 8) | (address.DeviceNumber << 3) | address.FunctionNumber;
+}
+
+// A display driver's second LUID for the game's card has no PCI address (bus 0xFFFFFFFF): -1.
+int64_t QueryPciLocation(LUID luid)
+{
+    static const auto open = Gdi32Function<PFND3DKMT_OPENADAPTERFROMLUID>("D3DKMTOpenAdapterFromLuid");
+    static const auto query = Gdi32Function<PFND3DKMT_QUERYADAPTERINFO>("D3DKMTQueryAdapterInfo");
+    static const auto close = Gdi32Function<PFND3DKMT_CLOSEADAPTER>("D3DKMTCloseAdapter");
+    if (!open || !query || !close)
+    {
+        return -1;
+    }
+    D3DKMT_OPENADAPTERFROMLUID opened{};
+    opened.AdapterLuid = luid;
+    if (open(&opened) != 0)
+    {
+        return -1;
+    }
+    D3DKMT_ADAPTERADDRESS address{};
+    D3DKMT_QUERYADAPTERINFO info{};
+    info.hAdapter = opened.hAdapter;
+    info.Type = KMTQAITYPE_ADAPTERADDRESS;
+    info.pPrivateDriverData = &address;
+    info.PrivateDriverDataSize = sizeof(address);
+    const bool ok = query(&info) == 0;
+    D3DKMT_CLOSEADAPTER closing{};
+    closing.hAdapter = opened.hAdapter;
+    close(&closing);
+    return ok ? PciLocationFromAddress(address) : -1;
+}
+
 // DXGI has no integrated flag; D3D12 reports a unified memory architecture for an integrated GPU.
 bool IsIntegratedAdapter(IDXGIAdapter1* adapter)
 {
@@ -419,9 +466,13 @@ void EnsureNeural(const FsrBridge::Frame& frame)
                 adapter.luidLow = desc.AdapterLuid.LowPart;
                 adapter.luidHigh = desc.AdapterLuid.HighPart;
                 adapter.software = (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0;
+                adapter.deviceId = desc.DeviceId;
+                adapter.subsysId = desc.SubSysId;
+                adapter.revision = desc.Revision;
                 if (adapter.vendor == 0x1002 && !adapter.software)
                 {
                     adapter.integrated = IsIntegratedAdapter(enumerated.Get());
+                    adapter.pciLocation = QueryPciLocation(desc.AdapterLuid);
                 }
                 dxgiAdapters.push_back(adapter);
             }

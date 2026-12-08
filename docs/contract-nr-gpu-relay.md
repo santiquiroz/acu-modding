@@ -142,3 +142,7 @@ marker) so `ensure_host_patch` replaces it.
 - The harness takes `NR_TEST_NET_ADAPTER=<dxgi index>` to run the network on another adapter.
 - Known: `dlssnr-amd/pipeline.cache` is one file per install for every GPU; the driver rejects a blob from another
   device, so alternating the network between two cards recompiles on each switch.
+- DXGI lists the game card twice: a second LUID with the same PCI identity but no PCI address (D3DKMT bus
+  0xFFFFFFFF). `NrGpu` (and gow2) rule it the same card via the PCI address through D3DKMT, else the PCI
+  identity, so `other` never picks it; the bridge logs "sin relé" when the requested LUID resolves to the game's
+  own Vulkan device.

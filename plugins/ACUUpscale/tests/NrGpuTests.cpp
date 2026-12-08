@@ -31,6 +31,17 @@ NrGpu::Adapter Gpu(const char* name, uint64_t dedicatedBytes, uint32_t low, int3
     return adapter;
 }
 
+NrGpu::Adapter Card(const char* name, uint64_t dedicatedBytes, uint32_t low, int32_t high,
+    uint32_t deviceId, int64_t pciLocation, uint32_t vendor = 0x1002)
+{
+    NrGpu::Adapter adapter = Gpu(name, dedicatedBytes, low, high, vendor);
+    adapter.deviceId = deviceId;
+    adapter.subsysId = 0x2427148c;
+    adapter.revision = 200;
+    adapter.pciLocation = pciLocation;
+    return adapter;
+}
+
 int TestGameAndOther()
 {
     const std::vector<NrGpu::Adapter> adapters{
@@ -135,6 +146,48 @@ int TestText()
     }
     return 0;
 }
+
+int TestTwin()
+{
+    const std::vector<NrGpu::Adapter> cardPlusTwin{
+        Card("AMD Radeon RX 7800 XT", 16ull << 30, 11, 0, 0x747e, 3 << 8),
+        Card("AMD Radeon RX 7800 XT", 16ull << 30, 22, 0, 0x747e, -1),
+    };
+    if (!Same(NrGpu::PickNetworkGpu(cardPlusTwin, NrGpu::Luid{11, 0}, "other"), 11, 0))
+    {
+        return Fail("other with game on the card skips its PCI-less twin");
+    }
+    if (!Same(NrGpu::PickNetworkGpu(cardPlusTwin, NrGpu::Luid{22, 0}, "other"), 22, 0))
+    {
+        return Fail("other with game on the twin skips the card");
+    }
+    const std::vector<NrGpu::Adapter> cardTwinPlusR9700{
+        Card("AMD Radeon RX 7800 XT", 16ull << 30, 11, 0, 0x747e, 3 << 8),
+        Card("AMD Radeon RX 7800 XT", 16ull << 30, 22, 0, 0x747e, -1),
+        Card("AMD Radeon PRO R9700", 8ull << 30, 33, 0, 0x7551, 7 << 8),
+    };
+    if (!Same(NrGpu::PickNetworkGpu(cardTwinPlusR9700, NrGpu::Luid{11, 0}, "other"), 33, 0))
+    {
+        return Fail("other with game on the card picks the R9700 over the twin");
+    }
+    if (!Same(NrGpu::PickNetworkGpu(cardTwinPlusR9700, NrGpu::Luid{22, 0}, "other"), 33, 0))
+    {
+        return Fail("other with game on the twin picks the R9700 over the card");
+    }
+    if (!Same(NrGpu::PickNetworkGpu(cardPlusTwin, NrGpu::Luid{11, 0}, "7800"), 11, 0))
+    {
+        return Fail("text matching only the game card and its twin falls back to the game GPU");
+    }
+    const std::vector<NrGpu::Adapter> twoCards{
+        Card("AMD Radeon RX 7800 XT", 16ull << 30, 11, 0, 0x747e, 3 << 8),
+        Card("AMD Radeon RX 7800 XT", 16ull << 30, 44, 0, 0x747e, 7 << 8),
+    };
+    if (!Same(NrGpu::PickNetworkGpu(twoCards, NrGpu::Luid{11, 0}, "other"), 44, 0))
+    {
+        return Fail("other picks the second card at a different PCI address");
+    }
+    return 0;
+}
 }
 
 int main()
@@ -152,6 +205,10 @@ int main()
         return failed;
     }
     if (const int failed = TestIntegrated())
+    {
+        return failed;
+    }
+    if (const int failed = TestTwin())
     {
         return failed;
     }

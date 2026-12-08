@@ -54,6 +54,8 @@ def parse_args(argv=None):
     parser.add_argument("--rel-weight", type=float, default=0.1)
     parser.add_argument("--low-weight", type=float, default=0.0)
     parser.add_argument("--game-share", type=float, default=0.0)
+    # Scores every frame instead of the 1-in-10 holdout: for a fresh test capture with --steps 0.
+    parser.add_argument("--eval-all", action="store_true")
     return parser.parse_args(argv)
 
 
@@ -415,6 +417,8 @@ def run(args):
     out.mkdir(parents=True, exist_ok=True)
     (out / "stop").unlink(missing_ok=True)
     train_paths, holdout_paths = split_holdout(list_frames(args.frames))
+    if args.eval_all:
+        holdout_paths = list_frames(args.frames)
     assert train_paths, "no training frames"
     assert args.eval_every >= 1, "--eval-every must be at least 1"
     assert args.rel_weight >= 0, "--rel-weight must be >= 0"

@@ -397,6 +397,12 @@ def test_low_weight_arg():
     assert parse_args(base + ["--low-weight", "2"]).low_weight == 2.0
 
 
+def test_eval_all_arg():
+    base = ["--ht", "a", "--init", "b", "--frames", "c", "--out", "d", "--mode", "e2e", "--steps", "0"]
+    assert not parse_args(base).eval_all
+    assert parse_args(base + ["--eval-all"]).eval_all
+
+
 if __name__ == "__main__":
     test_segments_cover()
     print("segments_cover OK", flush=True)
@@ -422,6 +428,8 @@ if __name__ == "__main__":
     print("lowpass_l1 OK", flush=True)
     test_low_weight_arg()
     print("low_weight OK", flush=True)
+    test_eval_all_arg()
+    print("eval_all OK", flush=True)
     test_is_game_frame()
     print("is_game_frame OK", flush=True)
     test_pick_frame()

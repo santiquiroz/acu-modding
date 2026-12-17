@@ -7,6 +7,7 @@
 #include "Common_Plugins/Common_PluginSide.h"
 #include "../nr_bridge/acu_nr_bridge.h"
 #include "NrGpu.h"
+#include "NrWatchdog.h"
 
 #include <d3d11_4.h>
 #include <d3d12.h>
@@ -16,6 +17,8 @@
 #include <wrl/client.h>
 
 #include <array>
+#include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <mutex>
 #include <string>
@@ -99,6 +102,9 @@ struct Bridge
     std::wstring nrRoot;
     std::wstring nrLogPath;
     std::string nrProblem;
+    NrWatchdog::Watchdog nrWatchdog;
+    double nrNextCheck = 0.0;
+    std::string nrPauseNote;
 };
 
 Bridge g;
@@ -453,10 +459,18 @@ bool IsIntegratedAdapter(IDXGIAdapter1* adapter)
     return architecture.UMA != FALSE;
 }
 
+double NowSeconds()
+{
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
 void EnsureNeural(const FsrBridge::Frame& frame)
 {
     if (!frame.neural)
     {
+        g.nrWatchdog = {};
+        g.nrNextCheck = 0.0;
+        g.nrPauseNote.clear();
         DestroyNeural();
         g.nrProblem.clear();
         return;
@@ -470,6 +484,12 @@ void EnsureNeural(const FsrBridge::Frame& frame)
         && g.nrGpu == frame.neuralGpu)
     {
         return;
+    }
+    if (g.nr)
+    {
+        g.nrWatchdog = {};
+        g.nrNextCheck = 0.0;
+        g.nrPauseNote.clear();
     }
     DestroyNeural();
     wchar_t localAppData[MAX_PATH]{};
@@ -536,6 +556,7 @@ void EnsureNeural(const FsrBridge::Frame& frame)
         }
     }
     g.nr = g.nrCreate(g.queue.Get(), &config);
+    g.nrNextCheck = NowSeconds() + NrWatchdog::kCreateGraceSeconds;
     g.nrWidth = frame.renderWidth;
     g.nrHeight = frame.renderHeight;
     g.nrReuse = frame.neuralReuse;
@@ -551,6 +572,38 @@ void EnsureNeural(const FsrBridge::Frame& frame)
     {
         g.nrProblem.clear();
     }
+}
+
+bool NrWatchdogAllowsRun()
+{
+    const double now = NowSeconds();
+    if (NrWatchdog::IsPaused(g.nrWatchdog, now))
+    {
+        g.nrPauseNote = "pausado por lentitud (" + std::to_string(int(std::lround(g.nrWatchdog.lastSlowMs)))
+            + " ms por trabajo); reintento en " + std::to_string(int(std::ceil(g.nrWatchdog.pausedUntil - now))) + " s";
+        return false;
+    }
+    g.nrPauseNote.clear();
+    if (!g.nr || g.nrState(g.nr) != ACU_NR_READY || now < g.nrNextCheck)
+    {
+        return true;
+    }
+    g.nrNextCheck = now + 1.0;
+    const NrWatchdog::WatchStep step = NrWatchdog::StepWatchdog(
+        g.nrWatchdog, now, NrWatchdog::GpuMsFromStatus(g.nrStatus(g.nr)));
+    g.nrWatchdog = step.next;
+    if (step.action == NrWatchdog::WatchAction::kRebuild)
+    {
+        Log("FSR neural: red lenta (" + std::to_string(int(std::lround(g.nrWatchdog.lastSlowMs))) + " ms); se reconstruye");
+        DestroyNeural();
+        return false;
+    }
+    if (step.action == NrWatchdog::WatchAction::kPause)
+    {
+        Log("FSR neural: sigue lenta tras reconstruir; pausa " + std::to_string(int(NrWatchdog::kPauseSeconds)) + " s");
+        return false;
+    }
+    return true;
 }
 
 uint64_t ChooseProvider(int major)
@@ -725,7 +778,7 @@ bool RunOnGpu(ID3D11DeviceContext* immediate, const FsrBridge::Frame& frame)
     g.context11->Signal(g.fence11.Get(), ++g.fenceValue);
     immediate->Flush();
     g.queue->Wait(g.fence12.Get(), g.fenceValue);
-    if (g.nr && g.nrState(g.nr) == ACU_NR_READY)
+    if (g.nr && g.nrState(g.nr) == ACU_NR_READY && NrWatchdogAllowsRun() && g.nr)
     {
         AcuNrFrame nrFrame{};
         nrFrame.size = sizeof(nrFrame);
@@ -803,6 +856,9 @@ std::optional<Shared> SharedState()
 
 std::string Status()
 {
-    return g.status + " | NR: " + (g.nr ? g.nrStatus(g.nr) : g.nrProblem.empty() ? "apagado" : g.nrProblem);
+    const bool paused = g.nr && NrWatchdog::IsPaused(g.nrWatchdog, NowSeconds());
+    const std::string nr = paused ? g.nrPauseNote
+        : (g.nr ? g.nrStatus(g.nr) : g.nrProblem.empty() ? "apagado" : g.nrProblem);
+    return g.status + " | NR: " + nr;
 }
 }

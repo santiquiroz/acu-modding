@@ -55,6 +55,13 @@ if ($LASTEXITCODE -ne 0) { throw "FenceWait tests: compilación falló ($LASTEXI
 & $fenceExe
 if ($LASTEXITCODE -ne 0) { throw "FenceWait tests: fallaron ($LASTEXITCODE)" }
 
+$nrWatchdogExe = Join-Path $testsOut 'NrWatchdogTests.exe'
+$nrWatchdogObj = '/Fo' + $testsOut + '\'
+cl '/nologo' '/std:c++20' '/EHsc' '/W4' '/WX' ('/Fe' + $nrWatchdogExe) $nrWatchdogObj "$root\plugins\ACUUpscale\tests\NrWatchdogTests.cpp"
+if ($LASTEXITCODE -ne 0) { throw "NrWatchdog tests: compilación falló ($LASTEXITCODE)" }
+& $nrWatchdogExe
+if ($LASTEXITCODE -ne 0) { throw "NrWatchdog tests: fallaron ($LASTEXITCODE)" }
+
 $constantsExe = Join-Path $testsOut 'CameraConstantsTests.exe'
 $constantsObj = '/Fo' + $testsOut + '\'
 cl '/nologo' '/std:c++20' '/EHsc' '/W4' '/WX' ('/Fe' + $constantsExe) $constantsObj "$root\plugins\ACUUpscale\tests\CameraConstantsTests.cpp" "$root\plugins\ACUUpscale\src\CameraConstants.cpp" "$root\plugins\ACUUpscale\src\UpscaleMath.cpp"

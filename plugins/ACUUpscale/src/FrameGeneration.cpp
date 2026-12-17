@@ -33,6 +33,7 @@ struct Provider
 {
     uint64_t id;
     std::string name;
+    int major;
 };
 
 std::mutex g_mutex;
@@ -124,7 +125,8 @@ bool QueryProviders(const FsrBridge::Shared& shared)
     }
     for (uint64_t i = 0; i < count; ++i)
     {
-        g_providers.push_back({ids[i], names[i] ? names[i] : ""});
+        const std::string providerName = names[i] ? names[i] : "";
+        g_providers.push_back({ids[i], providerName, MajorVersion(providerName)});
         Log("frame generation provider: " + g_providers.back().name);
     }
     return true;
@@ -157,11 +159,27 @@ bool CreateFgContext(const FsrBridge::Shared& shared, const DXGI_SWAP_CHAIN_DESC
     return g_fn->CreateContext(&g_context, &create.header, nullptr) == FFX_API_RETURN_OK && g_context;
 }
 
-uint64_t FallbackProviderId(std::string& name)
+uint64_t ChooseProvider(std::string& name)
+{
+    uint64_t chosen = 0;
+    int bestMajor = 0;
+    for (const Provider& provider : g_providers)
+    {
+        if (provider.major > bestMajor)
+        {
+            bestMajor = provider.major;
+            chosen = provider.id;
+            name = provider.name;
+        }
+    }
+    return chosen;
+}
+
+uint64_t FallbackProviderId(std::string& name, uint64_t failedId)
 {
     for (const Provider& provider : g_providers)
     {
-        if (MajorVersion(provider.name) == 3)
+        if (provider.major == 3 && provider.id != failedId)
         {
             name = provider.name;
             return provider.id;
@@ -294,15 +312,22 @@ bool EnsureContext(const FsrBridge::Shared& shared)
     {
         return false;
     }
-    if (!CreateFgContext(shared, desc, 0))
+    std::string chosenName;
+    const uint64_t chosenId = ChooseProvider(chosenName);
+    if (chosenId == 0 || !CreateFgContext(shared, desc, chosenId))
     {
         std::string fallbackName;
-        const uint64_t fallbackId = FallbackProviderId(fallbackName);
+        const uint64_t fallbackId = FallbackProviderId(fallbackName, chosenId);
         if (fallbackId == 0 || !CreateFgContext(shared, desc, fallbackId))
         {
             return Fail("frame generation context creation");
         }
-        Log("frame generation: default provider failed, using '" + fallbackName + "'");
+        Log("frame generation: provider '" + chosenName + "' failed, using '" + fallbackName + "'");
+        g_provider = fallbackName;
+    }
+    else
+    {
+        g_provider = chosenName;
     }
     g_renderWidth = renderWidth;
     g_renderHeight = renderHeight;

@@ -552,9 +552,9 @@ std::string DisplayedRate(double seconds)
     return text.str();
 }
 
-bool PresentAndMeasure(const std::chrono::steady_clock::time_point& started, bool prepared)
+bool PresentAndMeasure(const std::chrono::steady_clock::time_point& started, bool prepared, UINT sync)
 {
-    if (FAILED(g_swapchain12->Present(0, 0)))
+    if (FAILED(g_swapchain12->Present(sync ? 1 : 0, 0)))
     {
         FailPresenter("Present failed");
         return false;
@@ -585,7 +585,7 @@ bool PresentAndMeasure(const std::chrono::steady_clock::time_point& started, boo
     return true;
 }
 
-bool OnPresent(IDXGISwapChain* real, UINT /*sync*/, UINT /*flags*/)
+bool OnPresent(IDXGISwapChain* real, UINT sync, UINT /*flags*/)
 {
     const PresentScope inPresent;
     ComPtr<ID3D11Texture2D> backBuffer;
@@ -627,7 +627,7 @@ bool OnPresent(IDXGISwapChain* real, UINT /*sync*/, UINT /*flags*/)
     {
         FrameGeneration::Configure(frameId, prepared, UpscalePass::HudlessRequested());
     }
-    return PresentAndMeasure(started, prepared);
+    return PresentAndMeasure(started, prepared, sync);
 }
 
 void TeardownSwapchain()

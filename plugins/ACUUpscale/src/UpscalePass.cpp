@@ -388,6 +388,12 @@ bool EnsureResources(ID3D11Device* device, UINT renderWidth, UINT renderHeight, 
             Log("upscale: render " + std::to_string(renderWidth) + "x" + std::to_string(renderHeight) + " -> display "
                 + std::to_string(displayWidth) + "x" + std::to_string(displayHeight) + " (composite)");
         }
+        else
+        {
+            Log("upscale: render " + std::to_string(renderWidth) + "x" + std::to_string(renderHeight)
+                + " equals the swapchain: internal resolution is off (ACU.ini WindowMode=1 + Stretching=1 and a "
+                  "smaller resolution in GFXSettings.ACU.xml); the neural filter stays off");
+        }
         const UINT outWidth = g_pass.composite ? displayWidth : renderWidth;
         const UINT outHeight = g_pass.composite ? displayHeight : renderHeight;
         if (!CreateTarget(device, DXGI_FORMAT_R32_FLOAT, renderWidth, renderHeight, g_pass.deviceDepth, g_pass.deviceDepthTarget)
@@ -622,7 +628,9 @@ FsrBridge::Frame BuildFrame(PixelOffset jitter, const Options& options)
     frame.srgbColor = options.srgb;
     frame.sharpness = options.sharpness;
     frame.reset = g_pass.reset;
-    frame.neural = options.neural;
+    // At display size the network costs ~10x (107-173 ms per job, measured) and the D3D12 queue waiting on it
+    // trips the driver's engine timeout (TDR). It only runs when the scene is smaller than the swapchain.
+    frame.neural = options.neural && g_pass.composite;
     frame.neuralReuse = options.neuralReuse;
     frame.neuralQueuePriority = options.neuralQueuePriority;
     frame.neuralGpu = options.neuralGpu;

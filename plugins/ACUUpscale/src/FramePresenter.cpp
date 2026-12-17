@@ -355,7 +355,7 @@ bool EnsureSwapchain(const FsrBridge::Shared& shared, UINT width, UINT height, D
     desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
     if (framegen)
     {
-        IDXGISwapChain4* created = FrameGeneration::CreateSwapchain(shared, factory.Get(), child, desc);
+        IDXGISwapChain4* created = FrameGeneration::CreateSwapchain(shared, factory.Get(), child, desc, g_fence12.Get());
         if (!created)
         {
             reason = "frame generation swapchain failed: " + FrameGeneration::Status();
@@ -616,6 +616,10 @@ bool OnPresent(IDXGISwapChain* real, UINT /*sync*/, UINT /*flags*/)
     ID3D12CommandList* lists[] = {g_list.Get()};
     g_queue->ExecuteCommandLists(1, lists);
     g_queue->Signal(g_fence12.Get(), ++g_fenceValue);
+    if (g_framegen.load())
+    {
+        FrameGeneration::Submitted(g_fenceValue);
+    }
     g_allocatorFence[slot] = g_fenceValue;
     ++g_frameIndex;
     g_context11->Wait(g_fence11.Get(), g_fenceValue);

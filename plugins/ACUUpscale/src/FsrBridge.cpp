@@ -71,6 +71,7 @@ struct Bridge
     HMODULE loader = nullptr;
     ffxFunctions fn{};
     ffxContext context = nullptr;
+    std::vector<std::pair<uint64_t, ffxContext>> retiredContexts;
     bool contextDepthInverted = false;
     bool contextDebug = false;
     int contextProviderMajor = 0;
@@ -301,6 +302,44 @@ void DestroyNeural()
         g.nrDestroy(g.nr);
         g.nr = nullptr;
     }
+}
+
+void CollectRetiredContexts()
+{
+    if (!g.fence12 || g.retiredContexts.empty())
+    {
+        return;
+    }
+    const UINT64 completed = g.fence12->GetCompletedValue();
+    if (completed == UINT64_MAX)
+    {
+        return;
+    }
+    for (auto it = g.retiredContexts.begin(); it != g.retiredContexts.end();)
+    {
+        if (it->first <= completed)
+        {
+            g.fn.DestroyContext(&it->second, nullptr);
+            it = g.retiredContexts.erase(it);
+        }
+        else
+        {
+            ++it;
+        }
+    }
+}
+
+void RetireContext(ffxContext context)
+{
+    if (!context)
+    {
+        return;
+    }
+    if (!g.fence12 || g.fence12->GetCompletedValue() == UINT64_MAX)
+    {
+        return;
+    }
+    g.retiredContexts.emplace_back(g.fenceValue, context);
 }
 
 bool EnsureTextures(const FsrBridge::Frame& frame)
@@ -567,6 +606,7 @@ uint32_t DispatchFlags(const FsrBridge::Frame& frame)
 
 bool EnsureContext(const FsrBridge::Frame& frame, bool sizeChanged)
 {
+    CollectRetiredContexts();
     if (g.context && !sizeChanged && g.contextDepthInverted == frame.depthInverted
         && g.contextDebug == frame.debug && g.contextProviderMajor == frame.providerMajor)
     {
@@ -574,11 +614,7 @@ bool EnsureContext(const FsrBridge::Frame& frame, bool sizeChanged)
     }
     if (g.context)
     {
-        if (!WaitForGpu(g.fenceValue))
-        {
-            return false;
-        }
-        g.fn.DestroyContext(&g.context, nullptr);
+        RetireContext(g.context);
         g.context = nullptr;
     }
     ffxCreateContextDescUpscale upscale{};

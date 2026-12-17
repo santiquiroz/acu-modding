@@ -6,11 +6,15 @@
 
 #include <d3d12.h>
 #include <dxgi1_4.h>
+#include <wrl/client.h>
 
 #include <cstdlib>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
+
+using Microsoft::WRL::ComPtr;
 
 #include <ffx_api.h>
 // ffx_api_loader.h only compiles its GetProcAddress body when MSBuild's _WINDOWS is defined.
@@ -47,6 +51,9 @@ uint32_t g_displayWidth = 0;
 uint32_t g_displayHeight = 0;
 DXGI_FORMAT g_backBufferFormat = DXGI_FORMAT_UNKNOWN;
 ID3D12Resource* g_hudless = nullptr;
+ComPtr<ID3D12Fence> g_fence;
+uint64_t g_lastSubmitted = 0;
+std::vector<std::pair<uint64_t, ffxContext>> g_retiredContexts;
 bool g_failed = false;
 std::string g_failReason;
 bool g_errorLogged = false;
@@ -206,11 +213,41 @@ void DisableInSwapchain(uint64_t frameId, uint32_t displayWidth, uint32_t displa
     g_fn->Configure(&g_context, &configure.header);
 }
 
-void DestroyFgContext()
+void CollectRetired(bool force)
 {
-    if (g_context && g_fn && g_fn->DestroyContext)
+    if (g_retiredContexts.empty() || !g_fn || !g_fn->DestroyContext)
     {
-        g_fn->DestroyContext(&g_context, nullptr);
+        return;
+    }
+    if (g_fence && g_fence->GetCompletedValue() == UINT64_MAX)
+    {
+        return;
+    }
+    const uint64_t completed = g_fence ? g_fence->GetCompletedValue() : 0;
+    for (auto it = g_retiredContexts.begin(); it != g_retiredContexts.end();)
+    {
+        if (force || it->first <= completed)
+        {
+            g_fn->DestroyContext(&it->second, nullptr);
+            it = g_retiredContexts.erase(it);
+        }
+        else
+        {
+            ++it;
+        }
+    }
+}
+
+void RetireFgContext()
+{
+    if (!g_context)
+    {
+        return;
+    }
+    DisableInSwapchain(0, g_displayWidth, g_displayHeight);
+    if (g_fence && g_fence->GetCompletedValue() != UINT64_MAX)
+    {
+        g_retiredContexts.emplace_back(g_lastSubmitted, g_context);
     }
     g_context = nullptr;
     g_renderWidth = 0;
@@ -222,7 +259,8 @@ void DestroyFgContext()
 
 void DestroyContexts()
 {
-    DestroyFgContext();
+    RetireFgContext();
+    CollectRetired(true);
     if (g_swapchainContext && g_fn && g_fn->DestroyContext)
     {
         g_fn->DestroyContext(&g_swapchainContext, nullptr);
@@ -245,16 +283,13 @@ bool EnsureContext(const FsrBridge::Shared& shared)
     }
     const uint32_t renderWidth = shared.lastFrame.renderWidth;
     const uint32_t renderHeight = shared.lastFrame.renderHeight;
+    CollectRetired(false);
     if (g_context && renderWidth == g_renderWidth && renderHeight == g_renderHeight
         && desc.Width == g_displayWidth && desc.Height == g_displayHeight && desc.Format == g_backBufferFormat)
     {
         return true;
     }
-    if (g_context)
-    {
-        DisableInSwapchain(0, g_displayWidth, g_displayHeight);
-        DestroyFgContext();
-    }
+    RetireFgContext();
     if (renderWidth == 0 || renderHeight == 0)
     {
         return false;
@@ -322,11 +357,13 @@ ffxDispatchDescFrameGenerationPrepareV2 PrepareDesc(ID3D12GraphicsCommandList* l
 namespace FrameGeneration
 {
 IDXGISwapChain4* CreateSwapchain(const FsrBridge::Shared& shared, IDXGIFactory2* factory, HWND hwnd,
-    const DXGI_SWAP_CHAIN_DESC1& desc)
+    const DXGI_SWAP_CHAIN_DESC1& desc, ID3D12Fence* fence)
 {
     std::lock_guard lock(g_mutex);
     DestroyContexts();
     g_provider.clear();
+    g_fence = fence;
+    g_lastSubmitted = 0;
     if (!shared.device || !shared.queue || !shared.fn || !factory || !hwnd)
     {
         Fail("frame generation swapchain: bad parameters");
@@ -376,6 +413,7 @@ IDXGISwapChain4* CreateSwapchain(const FsrBridge::Shared& shared, IDXGIFactory2*
 bool Prepare(ID3D12GraphicsCommandList* list, const FsrBridge::Shared& shared, uint64_t frameId)
 {
     std::lock_guard lock(g_mutex);
+    CollectRetired(false);
     if (!list || !shared.device || !shared.fn || !shared.depth || !shared.motion || !shared.output)
     {
         return false;
@@ -435,7 +473,6 @@ void Configure(uint64_t frameId, bool prepared, bool hudless)
 void Destroy()
 {
     std::lock_guard lock(g_mutex);
-    DisableInSwapchain(0, g_displayWidth, g_displayHeight);
     DestroyContexts();
     g_provider.clear();
 }
@@ -452,5 +489,11 @@ std::string Status()
         return g_provider;
     }
     return "initializing";
+}
+
+void Submitted(uint64_t fenceValue)
+{
+    std::lock_guard lock(g_mutex);
+    g_lastSubmitted = fenceValue;
 }
 }

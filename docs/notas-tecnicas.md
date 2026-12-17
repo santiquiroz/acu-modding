@@ -232,7 +232,7 @@ Medido en la RX 7800 XT con `on jitter framegen hudless` y el juego quieto en el
 | `nr nr_reuse=3` | 2560x1440 (sin resolución interna) | 107-173 ms | TDR |
 | `nr nr_reuse=3` | 1760x990 | 1557 ms al atascarse | TDR a los 58 s |
 | `nr nr_reuse=6` | 1760x990 | 1425 ms al atascarse | TDR a los 56 s |
-| `nr nr_small nr_reuse=6` | 1760x990 | 37-50 ms | 8 min sin incidentes |
+| `nr nr_small nr_reuse=6` | 1760x990 | 6.8-50 ms según la vista | 8 y 12 min sin incidentes |
 | sin `nr` | 1760x990 | — | 10 min sin incidentes |
 
 Los 1425-1557 ms que mide el vigilante son ya el atasco, no su origen: para cuando reacciona, la cola lleva rato bloqueada. Con el filtro muerto y FSR + frame generation vivos el juego da 67 fps y 135 mostrados, así que el TDR no deja la GPU dañada.
@@ -242,7 +242,9 @@ Dos cosas lo disparan:
 - **Resolución interna apagada.** Con `ACU.ini` `WindowMode` 0 o 2 el motor ignora la resolución de `GFXSettings.ACU.xml` y dibuja la escena a 2560x1440: FSR queda 1:1 y el filtro pasa a costar 107-173 ms. Desde 2026-12-17 ACUUpscale apaga el filtro cuando la escena mide lo mismo que el swapchain y lo escribe en el log (`internal resolution is off`). Para recuperarla: `WindowMode=1`, `Stretching=1` y 1760x990 en `ACU.ini` y en `GFXSettings.ACU.xml`, con el juego cerrado.
 - **Coste por trabajo alto.** La red original acaba atascando la cola en todos los arranques probados, con `nr_reuse` 3 o 6. La red pequeña (`nr_small`) con `nr_reuse=6` se queda en 37-50 ms y aguanta.
 
-Config estable con filtro: `on jitter framegen hudless nr nr_small nr_reuse=6`.
+Config estable con filtro: `on jitter framegen hudless nr nr_small nr_reuse=6` con la resolución interna puesta. Doce minutos seguidos: filtro activo todo el rato a 6.8 ms por trabajo, 58 fps de juego y 117 mostrados, sin un solo `LiveKernelEvent`.
+
+Un detalle de las medidas: después de un TDR la GPU se queda lenta (el mismo filtro pasa de 6.8 a 37-50 ms) hasta el siguiente reset del driver, así que conviene comparar solo pruebas arrancadas en limpio.
 
 `pwsh -File tools\acu-soak.ps1 -Config '<config>' -Label <nombre> -Minutes <n>` hace la prueba entera: deja la config en `ACUUpscale-fsr.txt`, aparta los logs anteriores en `%TEMP%\acu-runs`, lanza el juego, lo vigila (proceso vivo, ventana que responde, log que crece), lo cierra y resume el desenlace con los `LiveKernelEvent` posteriores al arranque.
 

@@ -219,6 +219,33 @@ Arreglo: al cargar, ACUHardcore parchea `dxdiagn!DllGetClassObject` para que el 
 
 Depurar con cdb en vivo no sirve: el DRM corta la sesión con una excepción de paso único y deja a UC colgado.
 
+## Cuelgue de GPU con el filtro neuronal (2026-12-17)
+
+Síntoma: a los pocos minutos la imagen se congela y el juego deja de responder. En `Application` del visor de eventos quedan `LiveKernelEvent` con `LKD_0x141_Tdr:6_IMAGE_amdkmdag.sys-HWS:1` (reset del driver por timeout del motor) y `LKD_0xA1000001_amdfendr`; `acu_nr_bridge.log` cierra con `error: vkQueueSubmit failed` (device lost). La pila del hilo principal queda en `CDXGISwapChain::ResizeWindow` → `NtUserSetWindowPos`, que es consecuencia del reset y no la causa.
+
+Causa: `acu_nr_run` sincroniza cruzado D3D12↔Vulkan (`queue->Signal(fence, ready)` → `vkQueueSubmit` esperando ese fence importado → `queue->Wait(fence, done)`), así que la cola gráfica del juego espera al trabajo de la red. Con ~12 ms por trabajo no se nota; cuando el trabajo pasa de ~100 ms el motor supera el timeout del driver y Windows resetea la GPU. No lo introdujo la paridad con GOW2: el mismo TDR salió con el build anterior (16:22) y hay 45 `LiveKernelEvent` del 2026-12-15.
+
+Medido en la RX 7800 XT con `on jitter framegen hudless` y el juego quieto en el menú (las vistas del menú cambian solas, así que los fps entre pruebas no son comparables; el TDR sí):
+
+| filtro neuronal | escena | coste por trabajo | resultado |
+| --- | --- | --- | --- |
+| `nr nr_reuse=3` | 2560x1440 (sin resolución interna) | 107-173 ms | TDR |
+| `nr nr_reuse=3` | 1760x990 | 1557 ms al atascarse | TDR a los 58 s |
+| `nr nr_reuse=6` | 1760x990 | 1425 ms al atascarse | TDR a los 56 s |
+| `nr nr_small nr_reuse=6` | 1760x990 | 37-50 ms | 8 min sin incidentes |
+| sin `nr` | 1760x990 | — | 10 min sin incidentes |
+
+Los 1425-1557 ms que mide el vigilante son ya el atasco, no su origen: para cuando reacciona, la cola lleva rato bloqueada. Con el filtro muerto y FSR + frame generation vivos el juego da 67 fps y 135 mostrados, así que el TDR no deja la GPU dañada.
+
+Dos cosas lo disparan:
+
+- **Resolución interna apagada.** Con `ACU.ini` `WindowMode` 0 o 2 el motor ignora la resolución de `GFXSettings.ACU.xml` y dibuja la escena a 2560x1440: FSR queda 1:1 y el filtro pasa a costar 107-173 ms. Desde 2026-12-17 ACUUpscale apaga el filtro cuando la escena mide lo mismo que el swapchain y lo escribe en el log (`internal resolution is off`). Para recuperarla: `WindowMode=1`, `Stretching=1` y 1760x990 en `ACU.ini` y en `GFXSettings.ACU.xml`, con el juego cerrado.
+- **Coste por trabajo alto.** La red original acaba atascando la cola en todos los arranques probados, con `nr_reuse` 3 o 6. La red pequeña (`nr_small`) con `nr_reuse=6` se queda en 37-50 ms y aguanta.
+
+Config estable con filtro: `on jitter framegen hudless nr nr_small nr_reuse=6`.
+
+`pwsh -File tools\acu-soak.ps1 -Config '<config>' -Label <nombre> -Minutes <n>` hace la prueba entera: deja la config en `ACUUpscale-fsr.txt`, aparta los logs anteriores en `%TEMP%\acu-runs`, lanza el juego, lo vigila (proceso vivo, ventana que responde, log que crece), lo cierra y resume el desenlace con los `LiveKernelEvent` posteriores al arranque.
+
 ## DXVK (opcional)
 
 `pwsh -File tools\dxvk-toggle.ps1 -Mode On|Off|Status` con el juego cerrado. `On` copia DXVK desde `staging\dxvk`, encadena ReShade → DXVK (`[PROXY]` en `ReShade.ini`) y aplica las claves de LOD del mod 285 de Nexus en `ACU.ini` (respaldo en `backups\ACU.ini.pre-dxvk`). `Off` deshace todo. Se niega a tocar archivos que no coincidan con `staging`.

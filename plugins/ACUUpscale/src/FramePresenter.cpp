@@ -2,6 +2,7 @@
 
 #include "FramePresenter.h"
 
+#include "FenceWait.h"
 #include "FrameGeneration.h"
 #include "FsrBridge.h"
 #include "PluginRuntime.h"
@@ -233,13 +234,19 @@ bool EnsureChildWindow(HWND parent)
     return g_child.load() != nullptr;
 }
 
-void WaitForGpu(UINT64 value)
+bool WaitForGpu(UINT64 value)
 {
-    if (g_fence12->GetCompletedValue() < value)
+    const FenceWait::Result result = FenceWait::Await(
+        value,
+        [&] { return g_fence12->GetCompletedValue(); },
+        [&](uint64_t target) { return g_fence12->SetEventOnCompletion(target, g_fenceEvent); },
+        [&] { return WaitForSingleObject(g_fenceEvent, 2000); });
+    if (result)
     {
-        g_fence12->SetEventOnCompletion(value, g_fenceEvent);
-        WaitForSingleObject(g_fenceEvent, 2000);
+        return true;
     }
+    FailPresenter(std::string("fence failure: ") + FenceWait::StatusName(result.status));
+    return false;
 }
 
 bool EnsureD3D12(const FsrBridge::Shared& shared, std::string& reason)
@@ -433,7 +440,10 @@ bool SyncSize(ID3D11Texture2D* backBuffer)
     {
         return true;
     }
-    WaitForGpu(g_fenceValue);
+    if (!WaitForGpu(g_fenceValue))
+    {
+        return false;
+    }
     if (width != g_swapWidth || height != g_swapHeight || format != g_swapFormat)
     {
         if (FAILED(g_swapchain12->ResizeBuffers(kBuffers, width, height, format, 0)))
@@ -478,7 +488,10 @@ bool ConsumeEvaluatedFrame(const FsrBridge::Shared& shared)
     g_lastEvaluated = shared.evaluatedFrames;
     if (shared.depth != g_fgDepth.Get() || shared.motion != g_fgMotion.Get() || shared.output != g_fgOutput.Get())
     {
-        WaitForGpu(g_fenceValue);
+        if (!WaitForGpu(g_fenceValue))
+        {
+            return false;
+        }
         g_fgDepth = shared.depth;
         g_fgMotion = shared.motion;
         g_fgOutput = shared.output;
@@ -488,7 +501,10 @@ bool ConsumeEvaluatedFrame(const FsrBridge::Shared& shared)
 
 ComPtr<ID3D12Resource> BeginFrame(UINT slot)
 {
-    WaitForGpu(g_allocatorFence[slot]);
+    if (!WaitForGpu(g_allocatorFence[slot]))
+    {
+        return nullptr;
+    }
     g_allocators[slot]->Reset();
     g_list->Reset(g_allocators[slot].Get(), nullptr);
     ComPtr<ID3D12Resource> back12;
@@ -612,8 +628,8 @@ bool OnPresent(IDXGISwapChain* real, UINT /*sync*/, UINT /*flags*/)
 
 void TeardownSwapchain()
 {
-    WaitForGpu(g_fenceValue);
-    if (g_framegen.load())
+    const bool drained = WaitForGpu(g_fenceValue);
+    if (g_framegen.load() && drained)
     {
         FrameGeneration::Destroy();
     }

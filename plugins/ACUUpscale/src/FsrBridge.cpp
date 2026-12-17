@@ -1,6 +1,7 @@
 #include "pch.h"
 
 #include "FsrBridge.h"
+#include "FenceWait.h"
 #include "PluginRuntime.h"
 #include "UpscaleMath.h"
 #include "Common_Plugins/Common_PluginSide.h"
@@ -250,13 +251,18 @@ bool Initialize(ID3D11DeviceContext* immediate)
     return g.initialized;
 }
 
-void WaitForGpu(UINT64 value)
+bool WaitForGpu(UINT64 value)
 {
-    if (g.fence12->GetCompletedValue() < value)
+    const FenceWait::Result result = FenceWait::Await(
+        value,
+        [&] { return g.fence12->GetCompletedValue(); },
+        [&](uint64_t target) { return g.fence12->SetEventOnCompletion(target, g.fenceEvent); },
+        [&] { return WaitForSingleObject(g.fenceEvent, 2000); });
+    if (result)
     {
-        g.fence12->SetEventOnCompletion(value, g.fenceEvent);
-        WaitForSingleObject(g.fenceEvent, 2000);
+        return true;
     }
+    return Fail(std::string("fence failure: ") + FenceWait::StatusName(result.status));
 }
 
 bool CreateSharedTexture(SharedTexture& texture, unsigned width, unsigned height, DXGI_FORMAT format, bool unordered)
@@ -304,7 +310,10 @@ bool EnsureTextures(const FsrBridge::Frame& frame)
     {
         return true;
     }
-    WaitForGpu(g.fenceValue);
+    if (!WaitForGpu(g.fenceValue))
+    {
+        return false;
+    }
     // The bridge holds the old textures: it is rebuilt on the new ones.
     DestroyNeural();
     g.renderWidth = frame.renderWidth;
@@ -565,7 +574,10 @@ bool EnsureContext(const FsrBridge::Frame& frame, bool sizeChanged)
     }
     if (g.context)
     {
-        WaitForGpu(g.fenceValue);
+        if (!WaitForGpu(g.fenceValue))
+        {
+            return false;
+        }
         g.fn.DestroyContext(&g.context, nullptr);
         g.context = nullptr;
     }
@@ -645,7 +657,10 @@ ffxDispatchDescUpscale DispatchDesc(const FsrBridge::Frame& frame)
 bool RecordDispatch(const FsrBridge::Frame& frame)
 {
     const UINT slot = g.frameIndex % kFramesInFlight;
-    WaitForGpu(g.allocatorFence[slot]);
+    if (!WaitForGpu(g.allocatorFence[slot]))
+    {
+        return false;
+    }
     g.allocators[slot]->Reset();
     g.list->Reset(g.allocators[slot].Get(), nullptr);
     constexpr auto read = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
@@ -693,7 +708,10 @@ bool RunOnGpu(ID3D11DeviceContext* immediate, const FsrBridge::Frame& frame)
     {
         return false;
     }
-    g.queue->Signal(g.fence12.Get(), ++g.fenceValue);
+    if (FAILED(g.queue->Signal(g.fence12.Get(), ++g.fenceValue)))
+    {
+        return Fail("fence signal failure");
+    }
     g.allocatorFence[g.frameIndex % kFramesInFlight] = g.fenceValue;
     ++g.frameIndex;
     g.context11->Wait(g.fence11.Get(), g.fenceValue);

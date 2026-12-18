@@ -101,9 +101,11 @@ foreach ($cfg in ($Configs -split ';' | ForEach-Object Trim | Where-Object { $_ 
     Snap "$slug-pausa-1" | Out-Null; Start-Sleep -Milliseconds 600; Snap "$slug-pausa-2" | Out-Null
     Keys 'ESC'; Start-Sleep -Milliseconds 2000
 
-    Keys 'V'; Start-Sleep -Milliseconds 1500
+    # La vista de aguila es un toggle: si la tecla se pierde, el estado queda invertido y las capturas
+    # salen etiquetadas al reves. Se comprueba por el tinte en vez de confiar en la pulsacion.
+    & pwsh -NoProfile -File "$tools\acu-eagle-toggle.ps1" -Estado on | ForEach-Object { "    $_" }
     Snap "$slug-aguila-1" | Out-Null; Start-Sleep -Milliseconds 600; Snap "$slug-aguila-2" | Out-Null
-    Keys 'V'; Start-Sleep -Milliseconds 1000
+    & pwsh -NoProfile -File "$tools\acu-eagle-toggle.ps1" -Estado off | ForEach-Object { "    $_" }
 }
 
 Send-Scene @("teleport $($start.X) $($start.Y) $($start.Z)", 'weather free') 6 | Out-Null

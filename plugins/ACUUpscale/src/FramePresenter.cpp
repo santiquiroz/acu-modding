@@ -704,8 +704,11 @@ bool Arm()
     g_armed.store(true);
     g_framegen.store(framegen);
     SetStatusSize(desc.BufferDesc.Width, desc.BufferDesc.Height);
+    // The game's own format matters: a flip-model swapchain cannot be _SRGB, so presenting its bits as UNORM
+    // would hand DWM a different transfer function than the game's swapchain had.
     Log("presenter on " + std::to_string(desc.BufferDesc.Width) + "x" + std::to_string(desc.BufferDesc.Height)
-        + " format " + std::to_string(format) + (framegen ? " (frame generation)" : ""));
+        + " format " + std::to_string(format) + " (game back buffer format " + std::to_string(desc.BufferDesc.Format) + ")"
+        + (framegen ? " (frame generation)" : ""));
     return true;
 }
 }

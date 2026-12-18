@@ -26,7 +26,15 @@ function Move-OldLog([string]$path, [string]$suffix) {
     }
 }
 
+# Ollama compite por la GPU y falsea la medida; Corral descarga el modelo al detectar un juego.
+# El que ocupa VRAM es el runner (llama-server), no el demonio: con el modelo descargado el demonio sobra.
+function Get-RunnerCount { @(Get-Process -Name 'llama*' -ErrorAction SilentlyContinue).Count }
+function Get-OllamaCount { @(Get-Process -Name 'ollama*' -ErrorAction SilentlyContinue).Count }
+
 Stop-Acu
+$corral = [bool](Get-Process corral -ErrorAction SilentlyContinue)
+$ollamaAtStart = Get-OllamaCount
+$ollamaSeen = 0
 $tag = "$Label-$((Get-Date).ToString('HHmmss'))"
 Move-OldLog $upLog $tag
 Move-OldLog $nrLog $tag
@@ -36,6 +44,7 @@ $t0 = Get-Date
 "=== PRUEBA $tag ==="
 "config: $Config"
 "inicio: $($t0.ToString('HH:mm:ss'))  duracion objetivo: $Minutes min"
+"corral: $(if ($corral) { 'activo' } else { 'NO ESTA CORRIENDO' })  |  al empezar: $ollamaAtStart ollama, $(Get-RunnerCount) runner(s) con modelo en VRAM"
 
 $verdict = 'desconocido'
 $startCrashes = 0
@@ -79,6 +88,7 @@ if (-not $acu -or $acu.HasExited) {
         $acu.Refresh()
         if ($acu.HasExited) { $verdict = "CRASH a los $([int]((Get-Date) - $t0).TotalSeconds) s"; break }
         if (-not $acu.Responding) { $notResponding++ } else { $notResponding = 0 }
+        if ((Get-RunnerCount) -gt 0) { ++$ollamaSeen }
         $len = (Get-Item $upLog -ErrorAction SilentlyContinue).Length
         if ($len -eq $lastLen) { $frozenLog++ } else { $frozenLog = 0 }
         $lastLen = $len
@@ -89,6 +99,7 @@ if (-not $acu -or $acu.HasExited) {
 }
 
 "--- veredicto: $verdict"
+"--- ollama durante la prueba: $(if ($ollamaSeen -eq 0) { 'sin runner en VRAM en ninguna muestra' } else { "RUNNER VIVO en $ollamaSeen muestras (medida contaminada)" })"
 
 $events = Get-WinEvent -FilterHashtable @{LogName = 'Application'; StartTime = $t0; Id = 1001 } -ErrorAction SilentlyContinue |
     Where-Object { $_.Message -match 'LiveKernelEvent' }

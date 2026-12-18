@@ -249,6 +249,10 @@ Config estable con filtro: `on jitter framegen hudless nr nr_small nr_reuse=6` c
 
 Un detalle de las medidas: después de un TDR la GPU se queda lenta (el mismo filtro pasa de 6.8 a 37-50 ms) hasta el siguiente reset del driver, así que conviene comparar solo pruebas arrancadas en limpio.
 
+Otro: Ollama falsea los fps. Corral descarga el modelo al ver `ACU.exe` (`reason: ACU.exe usa la GPU del modelo`, queda en su `journal.jsonl`), pero claude-mem lo vuelve a cargar a los pocos minutos y el runner `llama-server` regresa a la VRAM. Con el runner dentro, la misma configuración estable baja de 58 a 43 fps de juego aunque el filtro siga a 6.6 ms. `tools/acu-soak.ps1` cuenta los runners en cada muestra y marca la corrida como contaminada; para una medida de fps que valga, hay que pausar Ollama desde Corral y dejar quieto a claude-mem.
+
+Segunda corrida de doce minutos de la configuración estable, ya con el corte nuevo: sin `LiveKernelEvent`, filtro a 6.6 ms y una sola reconstrucción (`red lenta (68 ms); se reconstruye`) justo después de una carga de zona, con Ollama compitiendo. El umbral de 60 ms roza ahí: cuesta un par de segundos de filtro apagado y se ve en el log, que es mucho menos malo que el cuelgue que evita; si molesta, es preferible ignorar los picos que siguen a un corte de cámara antes que subir el umbral hacia los 107 ms que colgaron la GPU.
+
 `pwsh -File tools\acu-soak.ps1 -Config '<config>' -Label <nombre> -Minutes <n>` hace la prueba entera: deja la config en `ACUUpscale-fsr.txt`, aparta los logs anteriores en `%TEMP%\acu-runs`, lanza el juego, lo vigila (proceso vivo, ventana que responde, log que crece), lo cierra y resume el desenlace con los `LiveKernelEvent` posteriores al arranque.
 
 ## DXVK (opcional)

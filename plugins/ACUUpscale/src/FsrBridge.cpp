@@ -600,7 +600,8 @@ bool NrWatchdogAllowsRun()
     }
     if (step.action == NrWatchdog::WatchAction::kPause)
     {
-        Log("FSR neural: sigue lenta tras reconstruir; pausa " + std::to_string(int(NrWatchdog::kPauseSeconds)) + " s");
+        Log("FSR neural: red lenta (" + std::to_string(int(std::lround(g.nrWatchdog.lastSlowMs))) + " ms); pausa "
+            + std::to_string(int(NrWatchdog::kPauseSeconds)) + " s");
         return false;
     }
     return true;

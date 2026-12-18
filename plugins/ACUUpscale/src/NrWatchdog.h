@@ -67,8 +67,11 @@ struct WatchStep
     WatchAction action = WatchAction::kNone;
 };
 
-inline constexpr float kSlowJobMs = 250.0f;
-inline constexpr int kSlowChecks = 5;
+inline constexpr float kSlowJobMs = 60.0f;
+inline constexpr int kSlowChecks = 3;
+// A healthy job costs 7-12 ms. At 107 ms the game's D3D12 queue waiting on the network already hung the GPU
+// (driver TDR), so past this a rebuild comes too late: pause on the first check instead.
+inline constexpr float kHangRiskMs = 150.0f;
 inline constexpr double kRebuildWindowSeconds = 120.0;
 inline constexpr double kPauseSeconds = 60.0;
 // A new network's first jobs can take 0.4-1 s while its pipelines build.
@@ -102,12 +105,13 @@ inline WatchStep StepWatchdog(const Watchdog& w, double now, std::optional<float
     Watchdog next = w;
     next.slowChecks = w.slowChecks + 1;
     next.lastSlowMs = *gpuMs;
-    if (next.slowChecks < kSlowChecks)
+    const bool hangRisk = *gpuMs >= kHangRiskMs;
+    if (!hangRisk && next.slowChecks < kSlowChecks)
     {
         return WatchStep{next, WatchAction::kNone};
     }
     next.slowChecks = 0;
-    if (now - w.rebuiltAt < kRebuildWindowSeconds)
+    if (hangRisk || now - w.rebuiltAt < kRebuildWindowSeconds)
     {
         next.pausedUntil = now + kPauseSeconds;
         return WatchStep{next, WatchAction::kPause};

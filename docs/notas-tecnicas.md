@@ -232,6 +232,7 @@ Medido en la RX 7800 XT con `on jitter framegen hudless` y el juego quieto en el
 | `nr nr_reuse=3` | 2560x1440 (sin resolución interna) | 107-173 ms | TDR |
 | `nr nr_reuse=3` | 1760x990 | 1557 ms al atascarse | TDR a los 58 s |
 | `nr nr_reuse=6` | 1760x990 | 1425 ms al atascarse | TDR a los 56 s |
+| `nr nr_reuse=3` con el vigilante nuevo | 1760x990 | 24.7 ms y sube a 441 ms | 12 min sin TDR de motor; el filtro se pausa y el puente muere |
 | `nr nr_small nr_reuse=6` | 1760x990 | 6.8-50 ms según la vista | 8 y 12 min sin incidentes |
 | sin `nr` | 1760x990 | — | 10 min sin incidentes |
 
@@ -240,7 +241,9 @@ Los 1425-1557 ms que mide el vigilante son ya el atasco, no su origen: para cuan
 Dos cosas lo disparan:
 
 - **Resolución interna apagada.** Con `ACU.ini` `WindowMode` 0 o 2 el motor ignora la resolución de `GFXSettings.ACU.xml` y dibuja la escena a 2560x1440: FSR queda 1:1 y el filtro pasa a costar 107-173 ms. Desde 2026-12-17 ACUUpscale apaga el filtro cuando la escena mide lo mismo que el swapchain y lo escribe en el log (`internal resolution is off`). Para recuperarla: `WindowMode=1`, `Stretching=1` y 1760x990 en `ACU.ini` y en `GFXSettings.ACU.xml`, con el juego cerrado.
-- **Coste por trabajo alto.** La red original acaba atascando la cola en todos los arranques probados, con `nr_reuse` 3 o 6. La red pequeña (`nr_small`) con `nr_reuse=6` se queda en 37-50 ms y aguanta.
+- **Coste por trabajo alto.** La red original acaba atascando la cola en todos los arranques probados, con `nr_reuse` 3 o 6. La red pequeña (`nr_small`) con `nr_reuse=6` se queda en 6.8-50 ms y aguanta.
+
+El vigilante (`NrWatchdog.h`) mide cada segundo el coste por trabajo que publica el puente. Hasta 2026-12-17 avisaba a los 250 ms y reconstruía tras cinco lecturas seguidas, un umbral heredado de GOW2 que nunca llegaba a tiempo: el TDR salió con 107 ms de media. Ahora cuenta desde 60 ms (cinco veces un trabajo sano, por debajo de lo que colgó la GPU) y, a partir de 150 ms, pausa en la primera lectura en vez de reconstruir, porque con ese coste la reconstrucción llega tarde. Con la red original el vigilante pausa (`red lenta (441 ms); pausa 60 s`) y el puente acaba muriendo igual con `vkQueueSubmit failed`, pero el juego sigue vivo y jugable: pasa de colgar el sistema a apagar el filtro. Si aparecen reconstrucciones seguidas con la red pequeña, el umbral de 60 ms es lo primero que hay que subir.
 
 Config estable con filtro: `on jitter framegen hudless nr nr_small nr_reuse=6` con la resolución interna puesta. Doce minutos seguidos: filtro activo todo el rato a 6.8 ms por trabajo, 58 fps de juego y 117 mostrados, sin un solo `LiveKernelEvent`.
 

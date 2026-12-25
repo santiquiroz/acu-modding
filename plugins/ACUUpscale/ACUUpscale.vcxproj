@@ -105,6 +105,9 @@
     <ClCompile Include="src\UpscaleMath.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
+    <ClCompile Include="src\ControlLine.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
     <ClCompile Include="src\FrameProbe.cpp" />
     <ClCompile Include="src\PluginRuntime.cpp" />
     <ClCompile Include="src\CameraJitter.cpp" />
@@ -141,6 +144,7 @@
     <ClInclude Include="src\pch.h" />
     <ClInclude Include="src\ProbeFormat.h" />
     <ClInclude Include="src\UpscaleMath.h" />
+    <ClInclude Include="src\ControlLine.h" />
     <ClInclude Include="src\FrameProbe.h" />
     <ClInclude Include="src\PluginRuntime.h" />
     <ClInclude Include="src\CameraJitter.h" />

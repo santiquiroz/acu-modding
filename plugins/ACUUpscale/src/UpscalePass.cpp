@@ -3,6 +3,7 @@
 #include "UpscalePass.h"
 
 #include "CameraJitter.h"
+#include "ControlLine.h"
 #include "D3D11VtableIndices.h"
 #include "FrameProbe.h"
 #include "FsrBridge.h"
@@ -43,6 +44,8 @@ constexpr char kControlFile[] = "ACUUpscale-fsr.txt";
 // Measured in game: FSR's native AA is soft while the camera moves; 0.5 brings the detail back without halos.
 constexpr float kDefaultSharpness = 0.5f;
 constexpr int kFrameDumpFrames = 2;
+// Jittering frames FSR never resolves breaks the lighting (seen without ReShade's proxy: only the immediate context is hooked).
+constexpr int kJitterGraceFrames = 30;
 constexpr UINT kDumpBytesPerPixel = 4;
 
 // Writes FSR's depth input and camera motion vectors (render pixels, current -> previous) from the scene depth.
@@ -181,6 +184,7 @@ void* g_originalOMSetRenderTargets = nullptr;
 void* g_originalClearRenderTargetView = nullptr;
 bool g_installed = false;
 int g_framesUntilPoll = 0;
+int g_framesSinceEvaluation = kJitterGraceFrames;
 
 void Problem(const std::string& text)
 {
@@ -734,6 +738,7 @@ void Evaluate(ID3D11DeviceContext* context)
         SaveOutputs(context, jitter);
     }
     g_pass.reset = false;
+    g_framesSinceEvaluation = 0;
     if (g_pass.evaluations++ % kDumpEveryEvaluations == 0)
     {
         DumpDepthAndCamera(context, *viewProjection);
@@ -866,13 +871,12 @@ std::optional<Options> ReadControlFile()
     {
         return std::nullopt;
     }
-    std::set<std::string> words;
-    for (std::string word; file >> word;)
-    {
-        words.insert(word);
-    }
+    std::ostringstream text;
+    text << file.rdbuf();
+    const std::vector<std::string> list = ControlLine::Split(text.str());
+    const std::set<std::string> words(list.begin(), list.end());
     Options options;
-    options.enabled = true;
+    options.enabled = ControlLine::IsEnabled(list);
     options.reversedDepth = !words.count("noreverse");
     options.flipJitter = words.count("flipjitter") > 0;
     options.motion = !words.count("nomotion");
@@ -973,51 +977,18 @@ void PollControlFile()
     g_options = options;
 }
 
-bool IsMenuWord(const std::string& word)
-{
-    return word == "on" || word == "nr" || word == "nr_small" || word.rfind("sharp=", 0) == 0
-        || word.rfind("nr_reuse=", 0) == 0 || word.rfind("nr_int=", 0) == 0
-        || word.rfind("nr_rej=", 0) == 0 || word.rfind("nr_tmp=", 0) == 0;
-}
-
-struct MenuChoice
-{
-    bool enabled;
-    float sharpness;
-    bool neural;
-    int neuralReuse;
-    float neuralIntensity;
-    bool neuralSmall;
-    float neuralReject;
-    float neuralTemporal;
-};
-
 // The menu writes the same control file the test tools use; only its own words are replaced, the rest are kept.
-void WriteControlFile(const MenuChoice& choice)
+void WriteControlFile(const ControlLine::Choice& choice)
 {
     const std::filesystem::path path = AbsolutePathInThisDLLDirectory(kControlFile);
-    std::error_code error;
-    if (!choice.enabled)
-    {
-        std::filesystem::remove(path, error);
-        g_framesUntilPoll = 0;
-        return;
-    }
-    std::ostringstream kept;
+    std::string existing;
     if (std::ifstream file(path); file)
     {
-        for (std::string word; file >> word;)
-        {
-            if (!IsMenuWord(word))
-            {
-                kept << " " << word;
-            }
-        }
+        std::ostringstream text;
+        text << file.rdbuf();
+        existing = text.str();
     }
-    std::ofstream(path) << "on" << kept.str() << " sharp=" << choice.sharpness << (choice.neural ? " nr" : "")
-                        << (choice.neural && choice.neuralSmall ? " nr_small" : "") << " nr_reuse=" << choice.neuralReuse
-                        << " nr_int=" << choice.neuralIntensity << " nr_rej=" << choice.neuralReject
-                        << " nr_tmp=" << choice.neuralTemporal;
+    std::ofstream(path) << ControlLine::Compose(ControlLine::Split(existing), choice);
     g_framesUntilPoll = 0;
 }
 
@@ -1049,6 +1020,37 @@ bool DrawHeldSlider(const char* label, HeldSlider& slider, float current, float 
     slider.dragging = ImGui::IsItemActive();
     return ImGui::IsItemDeactivatedAfterEdit();
 }
+
+ControlLine::Choice CurrentChoice(bool enabled, bool framegen, const HeldSlider& sharpness, bool neural, int reuse,
+    const HeldSlider& intensity, bool smallNet, const HeldSlider& reject, const HeldSlider& temporal)
+{
+    ControlLine::Choice choice;
+    choice.enabled = enabled;
+    choice.framegen = framegen;
+    choice.sharpness = sharpness.value;
+    choice.neural = neural;
+    choice.neuralReuse = reuse <= 1 ? 0 : reuse;
+    choice.neuralIntensity = intensity.value;
+    choice.neuralSmall = smallNet;
+    choice.neuralReject = reject.value;
+    choice.neuralTemporal = temporal.value;
+    return choice;
+}
+
+ControlLine::Choice ProfileChoice(bool framegen, bool neural)
+{
+    ControlLine::Choice choice;
+    choice.enabled = true;
+    choice.framegen = framegen;
+    choice.sharpness = 0.5f;
+    choice.neural = neural;
+    choice.neuralReuse = 6;
+    choice.neuralIntensity = 1.0f;
+    choice.neuralSmall = true;
+    choice.neuralReject = 1.0f;
+    choice.neuralTemporal = 0.67f;
+    return choice;
+}
 }
 
 namespace UpscalePass
@@ -1070,7 +1072,8 @@ void Tick()
     g_enabled.store(enabledNow);
     UpscaleComposite::Compose(g_pass.immediate);
     g_pass.evaluatedThisFrame = false;
-    const bool fsrJitter = g_enabled.load() && CurrentOptions().jitter;
+    g_framesSinceEvaluation = std::min(g_framesSinceEvaluation + 1, kJitterGraceFrames);
+    const bool fsrJitter = g_enabled.load() && CurrentOptions().jitter && g_framesSinceEvaluation < kJitterGraceFrames;
     CameraJitter::SetHaltonMode(fsrJitter);
     CameraJitter::SetConstantBufferMethod(fsrJitter);
 }
@@ -1083,17 +1086,19 @@ bool IsEnabled()
 bool Present12Requested()
 {
     const Options options = CurrentOptions();
-    return options.present12 || options.framegen;
+    return options.enabled && (options.present12 || options.framegen);
 }
 
 bool FrameGenerationRequested()
 {
-    return CurrentOptions().framegen;
+    const Options options = CurrentOptions();
+    return options.enabled && options.framegen;
 }
 
 bool HudlessRequested()
 {
-    return CurrentOptions().hudless;
+    const Options options = CurrentOptions();
+    return options.enabled && options.hudless;
 }
 
 void DrawMenu()
@@ -1103,9 +1108,11 @@ void DrawMenu()
     static HeldSlider sharpness{kDefaultSharpness};
     const bool toggled = ImGui::Checkbox("FSR 4 (AA nativo)", &enabled);
     const bool sharpReleased = DrawHeldSlider("Nitidez", sharpness, options.sharpness, 0.0f, 1.0f) && enabled;
+    bool framegen = options.framegen;
     bool neural = options.neural;
     bool smallNet = options.neuralSmall;
     ImGui::BeginDisabled(!enabled);
+    const bool framegenToggled = ImGui::Checkbox("Generación de fotogramas (FSR FG)", &framegen);
     const bool neuralToggled = ImGui::Checkbox("Neural Rendering (DLSS-NR, antes de FSR)", &neural);
     const bool smallToggled = ImGui::Checkbox("Red pequeña (más fps, efecto más suave)", &smallNet);
     ImGui::EndDisabled();
@@ -1115,7 +1122,7 @@ void DrawMenu()
     {
         reuse = options.neuralReuse >= 2 ? options.neuralReuse : 1;
     }
-    ImGui::SliderInt("Red cada N cuadros", &reuse, 1, 4);
+    ImGui::SliderInt("Red cada N cuadros", &reuse, 1, 8);
     reuseDragging = ImGui::IsItemActive();
     const bool reuseReleased = enabled && ImGui::IsItemDeactivatedAfterEdit();
     static HeldSlider intensity{1.0f};
@@ -1124,9 +1131,31 @@ void DrawMenu()
     const bool rejectReleased = DrawHeldSlider("Rechazo de fantasmas NR", reject, options.neuralReject, 0.0f, 4.0f) && enabled;
     static HeldSlider temporal{0.67f};
     const bool temporalReleased = DrawHeldSlider("Estabilidad temporal NR", temporal, options.neuralTemporal, 0.0f, 0.9f) && enabled;
-    if (toggled || sharpReleased || neuralToggled || smallToggled || reuseReleased || intensityReleased || rejectReleased || temporalReleased)
+    ImGui::TextUnformatted("Perfiles:");
+    ImGui::SameLine();
+    const bool qualityPressed = ImGui::Button("Calidad");
+    ImGui::SameLine();
+    const bool balancedPressed = ImGui::Button("Equilibrado");
+    ImGui::SameLine();
+    const bool neuralPressed = ImGui::Button("Neural");
+    if (qualityPressed)
     {
-        WriteControlFile({enabled, sharpness.value, neural, reuse <= 1 ? 0 : reuse, intensity.value, smallNet, reject.value, temporal.value});
+        WriteControlFile(ProfileChoice(false, false));
+    }
+    if (balancedPressed)
+    {
+        WriteControlFile(ProfileChoice(true, false));
+    }
+    if (neuralPressed)
+    {
+        WriteControlFile(ProfileChoice(true, true));
+    }
+    ImGui::TextWrapped("%s", "El filtro neural solo actúa con resolución interna menor que la pantalla.");
+    if (toggled || framegenToggled || sharpReleased || neuralToggled || smallToggled || reuseReleased || intensityReleased
+        || rejectReleased || temporalReleased)
+    {
+        WriteControlFile(
+            CurrentChoice(enabled, framegen, sharpness, neural, reuse, intensity, smallNet, reject, temporal));
     }
     ImGui::TextWrapped("%s", "Requiere Anti-Aliasing apagado en las opciones gráficas del juego.");
     ImGui::TextUnformatted(FsrBridge::Status().c_str());

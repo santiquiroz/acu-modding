@@ -48,6 +48,13 @@ if ($LASTEXITCODE -ne 0) { throw "NrGpu tests: compilación falló ($LASTEXITCOD
 & $nrGpuExe
 if ($LASTEXITCODE -ne 0) { throw "NrGpu tests: fallaron ($LASTEXITCODE)" }
 
+$controlExe = Join-Path $testsOut 'ControlLineTests.exe'
+$controlObj = '/Fo' + $testsOut + '\'
+cl '/nologo' '/std:c++20' '/EHsc' '/W4' '/WX' ('/Fe' + $controlExe) $controlObj "$root\plugins\ACUUpscale\tests\ControlLineTests.cpp" "$root\plugins\ACUUpscale\src\ControlLine.cpp"
+if ($LASTEXITCODE -ne 0) { throw "ControlLine tests: compilación falló ($LASTEXITCODE)" }
+& $controlExe
+if ($LASTEXITCODE -ne 0) { throw "ControlLine tests: fallaron ($LASTEXITCODE)" }
+
 $fenceExe = Join-Path $testsOut 'FenceWaitTests.exe'
 $fenceObj = '/Fo' + $testsOut + '\'
 cl '/nologo' '/std:c++20' '/EHsc' '/W4' '/WX' ('/Fe' + $fenceExe) $fenceObj "$root\plugins\ACUUpscale\tests\FenceWaitTests.cpp"

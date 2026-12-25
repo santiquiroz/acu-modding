@@ -259,6 +259,17 @@ Segunda corrida de doce minutos de la configuración estable, ya con el corte nu
 
 Reportados como fallos de FSR: imagen granulada, tirones y errores de imagen al abrir el menú de pausa, y texturas que se rompen en vista de águila. Medidos con `tools/acu-visual-check.ps1` (captura cada escenario con cada configuración) y `tools/acu-ab-framegen.ps1` (alterna una sola opción con la cámara quieta, que es la única forma de comparar grano: el teletransporte fija la posición pero no la orientación, y con encuadres distintos el grano no es comparable). `tools/nr/visual_metrics.py` mide **grano** (energía de alta frecuencia, `|imagen − mediana 3x3|`) y **temblor** (diferencia entre dos capturas seguidas de una escena quieta).
 
+**Resuelto (2026-12-24): el granulado era ReShade aplicado dos veces.** La generación de fotogramas crea su propia ventana y ReShade engancha ahí una segunda instancia, con configuración aparte (`ReShade2.ini`) y el mismo preset: Clarity y nitidez pasaban dos veces. Con esa segunda instancia sin efectos (`tools/reshade-fg.ps1`, que también corre en `build-upscale.ps1 -Deploy`), medido con `acu-visual-check.ps1` y Ollama en pausa:
+
+| Escena de juego | Grano sin FG | Grano con FG | Fps juego / mostrados con FG |
+|---|---|---|---|
+| 2560x1440, ReShade doble | 5.91 | 14.35 | 51 / 103 |
+| 2560x1440, ReShade único | 6.10 | 6.19 | 63 / 126 |
+| 1760x990 interna, ReShade único | 4.46 | 4.50 | 75 / 149 |
+| 1760x990 interna + `nr nr_small nr_reuse=6` | n/d | 4.59 | 67 / 134 |
+
+El menú de pausa con resolución interna marca 98 fps sin FG y 68 con FG y filtro neuronal en las capturas de esa tanda: los 5-8 fps de más abajo no se reprodujeron, sin que se haya aislado la causa. Los tres párrafos siguientes (granulado, descartes y pausa) quedan como historial; sus conclusiones sobre el compuesto, el presentador y la resolución interna están superadas.
+
 **El granulado sale de juntar la resolución interna con el camino de presentación D3D12; ninguna de las dos sola lo produce.** Con resolución interna y la misma cámara, grano 7.9 con `framegen` y 2.2 sin él, y la amplitud del ruido pasa de 1.4 a 5.6 niveles con la misma estructura (autocorrelación idéntica: es el mismo ruido amplificado, no un patrón nuevo). `present12` **sin** generación de cuadros granula igual (7.5), así que no lo causa interpolar sino presentar por la ventana hija con swapchain propio. Pero a 2560x1440, sin resolución interna, el mismo A/B da **2.93 con `framegen` y 2.88 sin él**: la diferencia desaparece. La condición que falta es el compuesto: con resolución interna `NeedsComposite` es cierto y la imagen final la arma `UpscaleComposite` (escena escalada más la UI por máscara de diferencia con ganancia 64) en vez de `DispatchMerge`, y es ese compuesto el que el presentador acaba granulando.
 
 Descartados midiendo, todos con resolución interna puesta: `hudless` (7.97 vs 7.99), `jitter` (7.96 vs 7.92), ReShade (7.8 con el preset apagado), el formato sRGB (el back buffer del juego ya es `R8G8B8A8_UNORM`, 28, así que `RemoveSrgb` no cambia nada), el Auto HDR de Windows para `ACU.exe` (14.6 con y sin él), la nitidez (14.6 a 12.5 quitándola entera) y la composición de la ventana hija (en pantalla completa el grano es idéntico). Comparar grano **entre configuraciones distintas no vale**: el teletransporte fija la posición pero no la orientación, y con encuadres distintos el número cambia más que el efecto que se busca; solo sirve alternar una opción con la cámara quieta.

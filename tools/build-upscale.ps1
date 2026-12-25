@@ -88,6 +88,7 @@ if ($Deploy) {
     $plugins = 'C:\Program Files (x86)\Ubisoft\Ubisoft Game Launcher\games\Assassin''s Creed Unity\ACUFixes\plugins'
     Copy-Item $dll $plugins -Force
     Write-Output "DEPLOYED $plugins\ACUUpscale.dll"
+    & "$root\tools\reshade-fg.ps1"
     # Signed DLLs from FidelityFX SDK v2.3.0 (Kits\FidelityFX\signedbin), see docs/compilar.md.
     $ffxDir = if ($env:ACU_FFX_DLL_DIR) { $env:ACU_FFX_DLL_DIR } else { Join-Path $root 'third_party\downloads\ffx-sdk\Kits\FidelityFX\signedbin' }
     # Subfolder: the ACUFixes loader lists every DLL in plugins\ as a loadable plugin.

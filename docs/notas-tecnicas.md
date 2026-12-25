@@ -300,6 +300,8 @@ Eran dos problemas, uno tapando al otro:
 También se rellenan la posición y los ejes de cámara que pide `ffxDispatchDescFrameGenerationPrepareV2` (iban a cero; `fgnocam` lo apaga). No se midió mejora por eso.
 
 Comprobado con ráfagas de 24 cuadros caminando por la calle a 1760x990 y 2560x1440: personajes sólidos, sin halo, sin `LiveKernelEvent`. Límite conocido: bordes rotos un instante en movimientos muy rápidos o personajes muy cercanos (la mano al trepar, la ropa). El coste en fps no está aislado: las escenas no eran idénticas.
+
+Menos trabajo por cuadro (misma fecha): los constant buffers que el juego mapea con `WRITE_DISCARD` se escriben en memoria normal (`ShadowMap.h`) y se copian enteros en `Unmap`, en vez de leer memoria write-combined; se quitan las consultas de render target y viewport que solo servían de diagnóstico; y la búsqueda de `ObjectMotion` descarta antes los candidatos que ya no pueden ganar. Medido a 2560x1440 en orden vieja-nueva-nueva-vieja, fps de juego: con `on jitter framegen hudless nr nr_small nr_reuse=6`, calle 50.0 a 50.4 y Bastilla 61.7 a 62.5; con `on jitter`, sin cambio apreciable (63.8 a 64.0 y 84.7 a 84.8).
 ## DXVK (opcional)
 
 `pwsh -File tools\dxvk-toggle.ps1 -Mode On|Off|Status` con el juego cerrado. `On` copia DXVK desde `staging\dxvk`, encadena ReShade → DXVK (`[PROXY]` en `ReShade.ini`) y aplica las claves de LOD del mod 285 de Nexus en `ACU.ini` (respaldo en `backups\ACU.ini.pre-dxvk`). `Off` deshace todo. Se niega a tocar archivos que no coincidan con `staging`.

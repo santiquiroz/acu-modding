@@ -163,6 +163,7 @@
     <ClInclude Include="src\CameraConstants.h" />
     <ClInclude Include="src\NrGpu.h" />
     <ClInclude Include="src\CameraBufferJitter.h" />
+    <ClInclude Include="src\ShadowMap.h" />
     <ClInclude Include="src\RealSwapchain.h" />
     <ClInclude Include="src\FramePresenter.h" />
     <ClInclude Include="src\FrameGeneration.h" />

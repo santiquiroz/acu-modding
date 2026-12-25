@@ -62,6 +62,13 @@ if ($LASTEXITCODE -ne 0) { throw "FenceWait tests: compilación falló ($LASTEXI
 & $fenceExe
 if ($LASTEXITCODE -ne 0) { throw "FenceWait tests: fallaron ($LASTEXITCODE)" }
 
+$shadowExe = Join-Path $testsOut 'ShadowMapTests.exe'
+$shadowObj = '/Fo' + $testsOut + '\'
+cl '/nologo' '/std:c++20' '/EHsc' '/W4' '/WX' ('/Fe' + $shadowExe) $shadowObj "$root\plugins\ACUUpscale\tests\ShadowMapTests.cpp"
+if ($LASTEXITCODE -ne 0) { throw "ShadowMap tests: compilación falló ($LASTEXITCODE)" }
+& $shadowExe
+if ($LASTEXITCODE -ne 0) { throw "ShadowMap tests: fallaron ($LASTEXITCODE)" }
+
 $nrWatchdogExe = Join-Path $testsOut 'NrWatchdogTests.exe'
 $nrWatchdogObj = '/Fo' + $testsOut + '\'
 cl '/nologo' '/std:c++20' '/EHsc' '/W4' '/WX' ('/Fe' + $nrWatchdogExe) $nrWatchdogObj "$root\plugins\ACUUpscale\tests\NrWatchdogTests.cpp"

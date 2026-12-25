@@ -88,7 +88,7 @@ cbuffer Params : register(b0)
 {
     uint renderW; uint renderH; uint quarterW; uint quarterH; uint eighthW; uint eighthH;
 };
-float WindowCost(int2 p, float2 m)
+float WindowCost(int2 p, float2 m, float limit)
 {
     float sum = 0.0;
     float2 dims = float2(float(eighthW), float(eighthH));
@@ -104,6 +104,7 @@ float WindowCost(int2 p, float2 m)
             float4 pr = Prev.SampleLevel(LinearClamp, puv, 0);
             sum += (abs(c.r - pr.r) + abs(c.g - pr.g) + abs(c.b - pr.b)) * 255.0;
         }
+        if (sum / 25.0 >= limit) return sum / 25.0;
     }
     return sum / 25.0;
 }
@@ -121,7 +122,8 @@ void main(uint3 id : SV_DispatchThreadID)
         {
             float dx = float(ix * 8 - 32);
             float2 m = float2(dx, dy);
-            float cost = WindowCost(p, m) + 0.1 * (abs(dx) + abs(dy));
+            float penalty = 0.1 * (abs(dx) + abs(dy));
+            float cost = WindowCost(p, m, bestCost - penalty) + penalty;
             if (cost < bestCost)
             {
                 bestCost = cost;
@@ -144,7 +146,7 @@ cbuffer Params : register(b0)
 {
     uint renderW; uint renderH; uint quarterW; uint quarterH; uint eighthW; uint eighthH;
 };
-float WindowCostQ(int2 p, float2 m)
+float WindowCostQ(int2 p, float2 m, float limit)
 {
     float sum = 0.0;
     float2 dims = float2(float(quarterW), float(quarterH));
@@ -160,6 +162,7 @@ float WindowCostQ(int2 p, float2 m)
             float4 pr = PrevQ.SampleLevel(LinearClamp, puv, 0);
             sum += (abs(c.r - pr.r) + abs(c.g - pr.g) + abs(c.b - pr.b)) * 255.0;
         }
+        if (sum / 25.0 >= limit) return sum / 25.0;
     }
     return sum / 25.0;
 }
@@ -168,10 +171,24 @@ void main(uint3 id : SV_DispatchThreadID)
 {
     if (id.x >= quarterW || id.y >= quarterH) return;
     int2 p = int2(int(id.x), int(id.y));
+    uint cx = min(id.x * 4 + 2, renderW - 1);
+    uint cy = min(id.y * 4 + 2, renderH - 1);
+    float2 m0 = CamMotion.Load(uint3(cx, cy, 0));
+    if (isnan(m0.x) || isnan(m0.y) || isinf(m0.x) || isinf(m0.y))
+    {
+        Refined[id.xy] = float4(0, 0, 0, 0);
+        return;
+    }
+    float base = WindowCostQ(p, m0, 3.402823466e+38);
+    if (base <= 15.0)
+    {
+        Refined[id.xy] = float4(0, 0, 0, 0);
+        return;
+    }
     uint ex = min(id.x / 2, eighthW - 1);
     uint ey = min(id.y / 2, eighthH - 1);
     float2 m = CoarseM.Load(uint3(ex, ey, 0));
-    float bestC = WindowCostQ(p, m);
+    float bestC = WindowCostQ(p, m, 3.402823466e+38);
     for (int round = 0; round < 3; ++round)
     {
         float step = round == 0 ? 4.0 : (round == 1 ? 2.0 : 1.0);
@@ -181,7 +198,7 @@ void main(uint3 id : SV_DispatchThreadID)
             for (int ox = -1; ox <= 1; ++ox)
             {
                 float2 cand = m + float2(float(ox) * step, float(oy) * step);
-                float c = WindowCostQ(p, cand);
+                float c = WindowCostQ(p, cand, bestC);
                 if (c < bestC)
                 {
                     bestC = c;
@@ -191,17 +208,10 @@ void main(uint3 id : SV_DispatchThreadID)
         }
         m = bestM;
     }
-    uint cx = min(id.x * 4 + 2, renderW - 1);
-    uint cy = min(id.y * 4 + 2, renderH - 1);
-    float2 m0 = CamMotion.Load(uint3(cx, cy, 0));
     float use = 0.0;
-    if (!isnan(m0.x) && !isnan(m0.y) && !isinf(m0.x) && !isinf(m0.y))
+    if (bestC < 0.6 * base - 9.0)
     {
-        float base = WindowCostQ(p, m0);
-        if (bestC < 0.6 * base - 9.0)
-        {
-            use = 1.0;
-        }
+        use = 1.0;
     }
     Refined[id.xy] = float4(m, use, 0.0);
 }

@@ -71,6 +71,7 @@ struct SharedJitter
     bool sceneEvaluated = false;
     int lateUploads = 0;
     int lateLists = 0;
+    int anyTargetUploads = 0;
     std::map<std::string, int> skippedTargets, jitteredTargets;
 };
 
@@ -241,11 +242,15 @@ void RecordScenePass(ID3D11DeviceContext* self, const PixelOffset& jitter)
 // viewport by removing what we added, then re-applies the offset this pass should have.
 void ReconcileViewport(ID3D11DeviceContext* self)
 {
+    std::lock_guard lock(g_shared.mutex);
+    PixelOffset& applied = g_shared.applied[self];
+    if (UseConstantBuffer() && applied.x == 0.0f && applied.y == 0.0f)
+    {
+        return;
+    }
     D3D11_VIEWPORT viewports[D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE]{};
     UINT count = D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
     self->RSGetViewports(&count, viewports);
-    std::lock_guard lock(g_shared.mutex);
-    PixelOffset& applied = g_shared.applied[self];
     if (count == 0)
     {
         applied = {};
@@ -497,9 +502,14 @@ void LogJitteredPasses()
     }
     line += "; after the upscale: " + std::to_string(g_shared.lateUploads) + " immediate camera uploads left unjittered, "
         + std::to_string(g_shared.lateLists) + " jittered command lists executed";
-    const auto formatTargets = [](const std::map<std::string, int>& targets) {
+    const auto formatTargets = [](const std::map<std::string, int>& targets, int any = 0) {
         std::string text = "{";
         bool first = true;
+        if (any != 0)
+        {
+            text += "any " + std::to_string(any);
+            first = false;
+        }
         for (const auto& [label, count] : targets)
         {
             if (!first)
@@ -512,7 +522,7 @@ void LogJitteredPasses()
         text += "}";
         return text;
     };
-    line += "; camera uploads by target: jittered " + formatTargets(g_shared.jitteredTargets) + " skipped "
+    line += "; camera uploads by target: jittered " + formatTargets(g_shared.jitteredTargets, g_shared.anyTargetUploads) + " skipped "
         + formatTargets(g_shared.skippedTargets);
     Log(line);
     if (g_shared.signatures != g_shared.loggedSignatures)
@@ -532,6 +542,7 @@ void LogJitteredPasses()
     g_shared.mixedFrames = 0;
     g_shared.lateUploads = 0;
     g_shared.lateLists = 0;
+    g_shared.anyTargetUploads = 0;
     g_shared.jitteredTargets.clear();
     g_shared.skippedTargets.clear();
 }
@@ -577,11 +588,6 @@ bool AcceptCameraTarget(const std::string& label, bool renderSize)
         ++g_shared.jitteredTargets[label];
         return true;
     }
-    if (g_anyTarget.load())
-    {
-        ++g_shared.jitteredTargets[label + "*"];
-        return true;
-    }
     ++g_shared.skippedTargets[label];
     return false;
 }
@@ -598,16 +604,23 @@ std::optional<ClipOffset> OffsetForCameraUpload(ID3D11DeviceContext* context)
         ++g_shared.lateUploads;
         return std::nullopt;
     }
-    std::string targetLabel;
-    const bool renderSize = IsRenderSizeTarget(context, g_shared.jitter.renderWidth, g_shared.jitter.renderHeight, targetLabel);
-    if (!AcceptCameraTarget(targetLabel, renderSize))
+    if (g_anyTarget.load())
     {
-        return std::nullopt;
+        ++g_shared.anyTargetUploads;
+    }
+    else
+    {
+        std::string targetLabel;
+        const bool renderSize = IsRenderSizeTarget(context, g_shared.jitter.renderWidth, g_shared.jitter.renderHeight, targetLabel);
+        if (!AcceptCameraTarget(targetLabel, renderSize))
+        {
+            return std::nullopt;
+        }
     }
     const PixelOffset jitter{g_shared.jitter.x, g_shared.jitter.y};
     if (context == g_immediate)
     {
-        NoteExecuted(SceneTag{jitter, ReadCameraViewProjection()});
+        NoteExecuted(SceneTag{jitter, g_shared.executed ? std::nullopt : ReadCameraViewProjection()});
     }
     else
     {

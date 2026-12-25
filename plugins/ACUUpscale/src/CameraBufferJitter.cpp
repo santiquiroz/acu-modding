@@ -8,6 +8,7 @@
 #include "D3D11VtableIndices.h"
 #include "FrameProbe.h"
 #include "PluginRuntime.h"
+#include "ShadowMap.h"
 
 #include <algorithm>
 #include <array>
@@ -216,6 +217,7 @@ struct ScanTallies
 };
 
 thread_local std::optional<MappedBuffer> t_mapped;
+ShadowMap::Pool<ID3D11DeviceContext*> g_shadowMaps;
 
 std::atomic<bool> g_scanning{false};
 int g_scanPollCountdown = 0;
@@ -1397,6 +1399,22 @@ bool ConsumeScanTrigger()
     return true;
 }
 
+bool RedirectShadowMap(ID3D11DeviceContext* self, ID3D11Resource* resource, D3D11_MAPPED_SUBRESOURCE& mapped)
+{
+    const UINT bytes = ConstantBufferBytes(resource);
+    if (bytes == 0)
+    {
+        return false;
+    }
+    auto* slot = g_shadowMaps.Claim(self, resource, mapped.pData, bytes);
+    if (!slot)
+    {
+        return false;
+    }
+    mapped.pData = slot->data;
+    return true;
+}
+
 HRESULT STDMETHODCALLTYPE HookMap(ID3D11DeviceContext* self, ID3D11Resource* resource, UINT sub, D3D11_MAP type,
     UINT flags, D3D11_MAPPED_SUBRESOURCE* mapped)
 {
@@ -1405,6 +1423,11 @@ HRESULT STDMETHODCALLTYPE HookMap(ID3D11DeviceContext* self, ID3D11Resource* res
     if (SUCCEEDED(result) && mapped && mapped->pData
         && (type == D3D11_MAP_WRITE_DISCARD || type == D3D11_MAP_WRITE_NO_OVERWRITE || type == D3D11_MAP_WRITE))
     {
+        if (sub == 0 && type == D3D11_MAP_WRITE_DISCARD && !g_scanning.load()
+            && RedirectShadowMap(self, resource, *mapped))
+        {
+            return result;
+        }
         RememberMapped(self, resource, mapped->pData);
     }
     return result;
@@ -1412,7 +1435,15 @@ HRESULT STDMETHODCALLTYPE HookMap(ID3D11DeviceContext* self, ID3D11Resource* res
 
 void STDMETHODCALLTYPE HookUnmap(ID3D11DeviceContext* self, ID3D11Resource* resource, UINT sub)
 {
-    if (sub == 0 && t_mapped && t_mapped->context == self && t_mapped->resource == resource)
+    auto* shadow = sub == 0 ? g_shadowMaps.Find(self, resource) : nullptr;
+    if (shadow)
+    {
+        ScanMappedUpload({self, resource, shadow->data, static_cast<UINT>(shadow->bytes), true});
+        PatchData(self, std::span<float>(reinterpret_cast<float*>(shadow->data), shadow->bytes / sizeof(float)), g_viaMap);
+        std::memcpy(shadow->real, shadow->data, shadow->bytes);
+        g_shadowMaps.Release(*shadow);
+    }
+    else if (sub == 0 && t_mapped && t_mapped->context == self && t_mapped->resource == resource)
     {
         const MappedBuffer mapped = *t_mapped;
         t_mapped.reset();

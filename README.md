@@ -99,7 +99,7 @@ No se publican binarios compilados ni se incluyen los pesos de la red neural (`i
 
 ## Opciones de ACUUpscale
 
-El menú de ACUFixes (`Insert` → `ACUUpscale.dll`) escribe `ACUFixes\plugins\ACUUpscale-fsr.txt` (sin archivo, queda apagado). La configuración instalada por defecto es `on jitter framegen hudless nr nr_reuse=3` (con resolución interna 1760x990, `WindowMode=1` y `Stretching=1`).
+El menú de ACUFixes (`Insert` → `ACUUpscale.dll`) escribe `ACUFixes\plugins\ACUUpscale-fsr.txt` (sin archivo, queda apagado). La configuración que se usa hoy es `on jitter framegen hudless nr nr_small nr_reuse=6` a 2560x1440 con `WindowMode=1`. Sin resolución interna el filtro neural se apaga solo; con 1760x990 y `Stretching=1` funciona, pero el menú de pausa llegó a caer a 5-8 fps.
 
 | Opción | Qué hace | Por defecto |
 |---|---|---|
@@ -111,7 +111,7 @@ El menú de ACUFixes (`Insert` → `ACUUpscale.dll`) escribe `ACUFixes\plugins\A
 | `hudless` | Alimenta frame generation con la escena sin UI, profundidad y vectores de FSR | Activo en la config instalada |
 | `nofgmotion` | Apaga la estimación del movimiento de los personajes para frame generation (sin ella salen dobles) | Ausente (estimación activa) |
 | `nr` | Filtro neural DLSS-NR asíncrono en Vulkan (960x540) antes de FSR y frame generation | Activo en la config instalada |
-| `nr_reuse=<N>` | Lanza como mucho un job neural cada N cuadros (`0`/`1` lanza apenas termina el anterior) | `3` en la config instalada |
+| `nr_reuse=<N>` | Lanza como mucho un job neural cada N cuadros (`0`/`1` lanza apenas termina el anterior) | `6` en la config actual |
 | `nr_int=<0..2>` | Escala la fuerza del delta del filtro neural | `1` |
 | `nr_jit=<x>` | Compensa el jitter al reutilizar el resultado neural (`0` apagado, `-1` invertido) | `1` |
 | `nr_rej=<0..4>` | Rechazo de historial por vecindad 3x3 para evitar fantasmas (`0` apagado); también en el menú como "Rechazo de fantasmas NR" | `1` |
@@ -138,6 +138,7 @@ Hecho:
 - [x] `nr_rej` en el menú (Insert).
 - [x] Estabilidad temporal del filtro neural (`nr_tmp`): sobre una secuencia real con la cámara en movimiento, la vibración que agrega el filtro baja 77 % y el fantasma 32 %; validado en el juego (85 % y 30 % sobre una secuencia nueva) a un costo de ~0.3 ms por cuadro ([detalle](docs/notas-tecnicas.md#plugin-acuupscale-fsr-41)).
 - [x] Prioridad alta en las colas de la red: con los fps topados, a la prioridad del driver la red iba 40-50 veces más lenta (hallado al portar el filtro a Gears of War 2; `nr_prio`, [detalle](docs/notas-tecnicas.md#plugin-acuupscale-fsr-41)).
+- [x] Frame generation sin estela ni personajes dobles: escena sin interfaz con ReShade incluido y movimiento de personajes estimado de la imagen ([detalle](docs/notas-tecnicas.md#estela-detrás-de-arno-y-la-gente-con-frame-generation-2026-12-25)).
 - [x] ACUHardcore (dificultad, crash de arranque en AMD, ventana sin bordes).
 - [x] Preset ACU-Fotorrealista probado de día, de noche, con lluvia y en interiores.
 
@@ -151,7 +152,7 @@ Próximo:
 - [ ] ACUHardcore: probar en partida el efecto en combate y sigilo.
 
 En pausa:
-- [ ] Vectores de movimiento por objeto (personajes, multitudes, ropa). ACU solo da movimiento de cámara. Medido el 2026-12-02 con Arno caminando y la cámara girando: FSR 4, con y sin frame generation, no deja estelas ni bordes dobles, y los fantasmas del filtro neural los quita `nr_rej`. Reconstruir los vectores por objeto exige seguir las matrices de huesos de cada personaje cuadro a cuadro; se retoma solo si aparece un artefacto concreto.
+- [ ] Vectores de movimiento exactos por objeto (personajes, multitudes, ropa); frame generation ya usa una estimación. ACU solo da movimiento de cámara. Medido el 2026-12-02 con Arno caminando y la cámara girando: FSR 4, con y sin frame generation, no deja estelas ni bordes dobles, y los fantasmas del filtro neural los quita `nr_rej`. Reconstruir los vectores por objeto exige seguir las matrices de huesos de cada personaje cuadro a cuadro; se retoma solo si aparece un artefacto concreto.
 
 ## Licencias
 

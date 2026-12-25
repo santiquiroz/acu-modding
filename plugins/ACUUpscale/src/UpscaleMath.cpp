@@ -414,6 +414,26 @@ float CameraTravelMeters(const Matrix16& previousCamera, const Matrix16& current
     return std::sqrt(dx * dx + dy * dy + dz * dz);
 }
 
+std::array<float, 3> NormalizeRow(float x, float y, float z)
+{
+    const float length = std::sqrt(x * x + y * y + z * z);
+    if (!(length > 1e-6f))
+    {
+        return {0.0f, 0.0f, 0.0f};
+    }
+    return {x / length, y / length, z / length};
+}
+
+CameraBasis CameraBasisFrom(const Matrix16& camera)
+{
+    CameraBasis basis;
+    basis.right = NormalizeRow(camera.m[0], camera.m[1], camera.m[2]);
+    basis.forward = NormalizeRow(camera.m[4], camera.m[5], camera.m[6]);
+    basis.up = NormalizeRow(camera.m[8], camera.m[9], camera.m[10]);
+    basis.position = {camera.m[12], camera.m[13], camera.m[14]};
+    return basis;
+}
+
 float CameraTurnRadians(const Matrix16& previousCamera, const Matrix16& currentCamera)
 {
     float trace = 0.0f;

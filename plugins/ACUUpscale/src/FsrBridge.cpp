@@ -69,7 +69,7 @@ struct Bridge
     HANDLE fenceEvent = nullptr;
     UINT64 fenceValue = 0;
     UINT frameIndex = 0;
-    SharedTexture color, depth, motion, output;
+    SharedTexture color, depth, motion, fgMotion, output;
     unsigned renderWidth = 0, renderHeight = 0, outputWidth = 0, outputHeight = 0;
     HMODULE loader = nullptr;
     ffxFunctions fn{};
@@ -301,6 +301,42 @@ bool CreateSharedTexture(SharedTexture& texture, unsigned width, unsigned height
     return SUCCEEDED(opened) || Fail("OpenSharedHandle");
 }
 
+bool TryCreateSharedTexture(SharedTexture& texture, unsigned width, unsigned height, DXGI_FORMAT format, bool unordered)
+{
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = width;
+    desc.Height = height;
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = format;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | (unordered ? D3D11_BIND_UNORDERED_ACCESS : 0);
+    desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED;
+    texture = {};
+    if (FAILED(g.device11->CreateTexture2D(&desc, nullptr, &texture.d3d11)))
+    {
+        texture = {};
+        return false;
+    }
+    ComPtr<IDXGIResource1> resource;
+    HANDLE handle = nullptr;
+    if (FAILED(texture.d3d11.As(&resource))
+        || FAILED(resource->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE, nullptr, &handle)))
+    {
+        texture = {};
+        return false;
+    }
+    const HRESULT opened = g.device12->OpenSharedHandle(handle, IID_PPV_ARGS(&texture.d3d12));
+    CloseHandle(handle);
+    if (FAILED(opened))
+    {
+        texture = {};
+        return false;
+    }
+    return true;
+}
+
 void DestroyNeural()
 {
     if (g.nr)
@@ -353,6 +389,10 @@ bool EnsureTextures(const FsrBridge::Frame& frame)
     if (g.renderWidth == frame.renderWidth && g.renderHeight == frame.renderHeight
         && g.outputWidth == frame.outputWidth && g.outputHeight == frame.outputHeight)
     {
+        if (!g.fgMotion.d3d12.Get())
+        {
+            TryCreateSharedTexture(g.fgMotion, g.renderWidth, g.renderHeight, DXGI_FORMAT_R16G16_FLOAT, false);
+        }
         return true;
     }
     if (!WaitForGpu(g.fenceValue))
@@ -365,10 +405,15 @@ bool EnsureTextures(const FsrBridge::Frame& frame)
     g.renderHeight = frame.renderHeight;
     g.outputWidth = frame.outputWidth;
     g.outputHeight = frame.outputHeight;
-    return CreateSharedTexture(g.color, g.renderWidth, g.renderHeight, DXGI_FORMAT_R8G8B8A8_UNORM, false)
-        && CreateSharedTexture(g.depth, g.renderWidth, g.renderHeight, DXGI_FORMAT_R32_FLOAT, false)
-        && CreateSharedTexture(g.motion, g.renderWidth, g.renderHeight, DXGI_FORMAT_R16G16_FLOAT, false)
-        && CreateSharedTexture(g.output, g.outputWidth, g.outputHeight, DXGI_FORMAT_R8G8B8A8_UNORM, true);
+    if (!CreateSharedTexture(g.color, g.renderWidth, g.renderHeight, DXGI_FORMAT_R8G8B8A8_UNORM, false)
+        || !CreateSharedTexture(g.depth, g.renderWidth, g.renderHeight, DXGI_FORMAT_R32_FLOAT, false)
+        || !CreateSharedTexture(g.motion, g.renderWidth, g.renderHeight, DXGI_FORMAT_R16G16_FLOAT, false)
+        || !CreateSharedTexture(g.output, g.outputWidth, g.outputHeight, DXGI_FORMAT_R8G8B8A8_UNORM, true))
+    {
+        return false;
+    }
+    TryCreateSharedTexture(g.fgMotion, g.renderWidth, g.renderHeight, DXGI_FORMAT_R16G16_FLOAT, false);
+    return true;
 }
 
 bool LoadNeural()
@@ -776,6 +821,10 @@ bool RunOnGpu(ID3D11DeviceContext* immediate, const FsrBridge::Frame& frame)
     immediate->CopyResource(g.color.d3d11.Get(), frame.color);
     immediate->CopyResource(g.depth.d3d11.Get(), frame.depth);
     immediate->CopyResource(g.motion.d3d11.Get(), frame.motion);
+    if (frame.fgMotion && g.fgMotion.d3d11.Get())
+    {
+        immediate->CopyResource(g.fgMotion.d3d11.Get(), frame.fgMotion);
+    }
     g.context11->Signal(g.fence11.Get(), ++g.fenceValue);
     immediate->Flush();
     g.queue->Wait(g.fence12.Get(), g.fenceValue);
@@ -849,6 +898,8 @@ std::optional<Shared> SharedState()
     shared.fn = &g.fn;
     shared.depth = g.depth.d3d12.Get();
     shared.motion = g.motion.d3d12.Get();
+    const bool fgCopied = g.lastFrame.fgMotion && g.fgMotion.d3d12.Get();
+    shared.fgMotion = fgCopied ? g.fgMotion.d3d12.Get() : g.motion.d3d12.Get();
     shared.output = g.output.d3d12.Get();
     shared.lastFrame = g.lastFrame;
     shared.evaluatedFrames = g.evaluatedFrames;

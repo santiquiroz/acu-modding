@@ -4,6 +4,8 @@
 #include <optional>
 #include <string>
 
+#include "UpscaleMath.h"
+
 struct ID3D11DeviceContext;
 struct ID3D11Texture2D;
 struct ID3D12CommandQueue;
@@ -18,6 +20,7 @@ struct Frame
     ID3D11Texture2D* color = nullptr;   // render size, RGBA8 UNORM, scene before the UI
     ID3D11Texture2D* depth = nullptr;   // render size, R32_FLOAT device depth
     ID3D11Texture2D* motion = nullptr;  // render size, R16G16_FLOAT, pixels from current to previous
+    ID3D11Texture2D* fgMotion = nullptr;
     ID3D11Texture2D* output = nullptr;  // output size, RGBA8 UNORM, receives the upscaled image
     unsigned renderWidth = 0;
     unsigned renderHeight = 0;
@@ -45,6 +48,7 @@ struct Frame
     float nrJitterY = 0.0f;  // render pixels the scene was jittered by, times the nr_jit knob
     int providerMajor = 4;
     bool debug = false;
+    CameraBasis camera{};
 };
 
 struct Shared
@@ -54,6 +58,7 @@ struct Shared
     const ffxFunctions* fn = nullptr;  // functions of the already loaded loader
     ID3D12Resource* depth = nullptr;   // render size, R32_FLOAT, COMMON between frames
     ID3D12Resource* motion = nullptr;  // render size, R16G16_FLOAT, COMMON
+    ID3D12Resource* fgMotion = nullptr;
     ID3D12Resource* output = nullptr;  // output size, RGBA8, upscaled scene without UI, COMMON
     Frame lastFrame;                   // parameters of the last good Evaluate
     uint64_t evaluatedFrames = 0;      // +1 per good Evaluate

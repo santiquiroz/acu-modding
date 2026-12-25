@@ -109,6 +109,7 @@ El menú de ACUFixes (`Insert` → `ACUUpscale.dll`) escribe `ACUFixes\plugins\A
 | `present12` | Presenta desde un swapchain D3D12 propio en una ventana hija | Apagado (implícito con `framegen`) |
 | `framegen` | Frame generation de FidelityFX desde el swapchain D3D12 (requiere FSR activo) | Activo en la config instalada |
 | `hudless` | Alimenta frame generation con la escena sin UI, profundidad y vectores de FSR | Activo en la config instalada |
+| `nofgmotion` | Apaga la estimación del movimiento de los personajes para frame generation (sin ella salen dobles) | Ausente (estimación activa) |
 | `nr` | Filtro neural DLSS-NR asíncrono en Vulkan (960x540) antes de FSR y frame generation | Activo en la config instalada |
 | `nr_reuse=<N>` | Lanza como mucho un job neural cada N cuadros (`0`/`1` lanza apenas termina el anterior) | `3` en la config instalada |
 | `nr_int=<0..2>` | Escala la fuerza del delta del filtro neural | `1` |

@@ -7,6 +7,8 @@
 #include "D3D11VtableIndices.h"
 #include "FrameProbe.h"
 #include "FsrBridge.h"
+#include "HudlessScene.h"
+#include "ObjectMotion.h"
 #include "PluginRuntime.h"
 #include "SceneSize.h"
 #include "UpscaleComposite.h"
@@ -96,11 +98,13 @@ struct Options
     bool motion = true;
     bool srgb = false;
     bool evaluateCamera = false;
+    bool fgCamera = true;
     bool jitter = false;
     bool apply = true;
     bool present12 = false;
     bool framegen = false;
     bool hudless = false;
+    bool fgObjectMotion = true;
     float sharpness = kDefaultSharpness;
     bool neural = false;
     int neuralReuse = 0;
@@ -387,6 +391,8 @@ bool EnsureResources(ID3D11Device* device, UINT renderWidth, UINT renderHeight, 
         g_pass.displayHeight = displayHeight;
         g_pass.reset = true;
         UpscaleComposite::Reset();
+        HudlessScene::Reset();
+        ObjectMotion::Reset();
         if (g_pass.composite)
         {
             Log("upscale: render " + std::to_string(renderWidth) + "x" + std::to_string(renderHeight) + " -> display "
@@ -590,11 +596,15 @@ void SaveTexture(ID3D11DeviceContext* context, ID3D11Texture2D* texture, const s
     context->Unmap(staging.Get(), 0);
 }
 
-void SaveOutputs(ID3D11DeviceContext* context, PixelOffset jitter)
+void SaveOutputs(ID3D11DeviceContext* context, PixelOffset jitter, ID3D11Texture2D* fgMotion)
 {
     const std::string index = std::to_string(g_pass.frameDumpIndex);
     SaveTexture(context, g_pass.sceneColor.Get(), "out" + index);
     SaveTexture(context, g_pass.motion.Get(), "motion" + index);
+    if (fgMotion)
+    {
+        SaveTexture(context, fgMotion, "fgmotion" + index);
+    }
     SaveTexture(context, g_pass.deviceDepth.Get(), "depth" + index);
     std::ostringstream line;
     line << "upscale frame dump " << index << ": " << g_pass.renderWidth << "x" << g_pass.renderHeight << " jitter " << jitter.x << " " << jitter.y;
@@ -611,7 +621,7 @@ float FrameMilliseconds()
     return (elapsed > 0.0f && elapsed < 200.0f) ? elapsed : 16.7f;
 }
 
-FsrBridge::Frame BuildFrame(PixelOffset jitter, const Options& options)
+FsrBridge::Frame BuildFrame(PixelOffset jitter, const Options& options, const std::optional<Matrix16>& camera)
 {
     FsrBridge::Frame frame;
     frame.color = g_pass.sceneColor.Get();
@@ -644,6 +654,10 @@ FsrBridge::Frame BuildFrame(PixelOffset jitter, const Options& options)
     frame.nrJitterY = jitter.y * options.neuralJitter;
     frame.neuralReject = options.neuralReject;
     frame.neuralTemporal = options.neuralTemporal;
+    if (options.fgCamera && camera)
+    {
+        frame.camera = CameraBasisFrom(*camera);
+    }
     return frame;
 }
 
@@ -692,7 +706,8 @@ void Evaluate(ID3D11DeviceContext* context)
         Problem("scene color, depth or camera not found yet");
         return;
     }
-    NoteCameraCut(ReadCameraTransform());
+    const std::optional<Matrix16> camera = ReadCameraTransform();
+    NoteCameraCut(camera);
     D3D11_TEXTURE2D_DESC color{};
     g_pass.sceneColor->GetDesc(&color);
     ComPtr<ID3D11Device> device;
@@ -715,7 +730,15 @@ void Evaluate(ID3D11DeviceContext* context)
         SaveTexture(context, g_pass.sceneColor.Get(), "in" + std::to_string(g_pass.frameDumpIndex));
     }
     context->CopyResource(g_pass.inputCopy.Get(), g_pass.sceneColor.Get());
-    if (!FsrBridge::Evaluate(context, BuildFrame(jitter, options)))
+    ID3D11Texture2D* fgMotion = nullptr;
+    if (options.framegen && options.fgObjectMotion)
+    {
+        fgMotion = ObjectMotion::Refine(context, g_pass.inputCopy.Get(), g_pass.motion.Get(), g_pass.renderWidth,
+            g_pass.renderHeight, g_pass.reset);
+    }
+    FsrBridge::Frame frame = BuildFrame(jitter, options, camera);
+    frame.fgMotion = fgMotion;
+    if (!FsrBridge::Evaluate(context, frame))
     {
         g_pass.failed = true;
         Problem("FSR disabled: " + FsrBridge::Status());
@@ -735,7 +758,7 @@ void Evaluate(ID3D11DeviceContext* context)
     }
     if (dumping)
     {
-        SaveOutputs(context, jitter);
+        SaveOutputs(context, jitter, fgMotion);
     }
     g_pass.reset = false;
     g_framesSinceEvaluation = 0;
@@ -882,10 +905,12 @@ std::optional<Options> ReadControlFile()
     options.motion = !words.count("nomotion");
     options.srgb = words.count("srgbflag") > 0;
     options.evaluateCamera = words.count("evalcamera") > 0;
+    options.fgCamera = !words.count("fgnocam");
     options.jitter = words.count("jitter") > 0;
     options.present12 = words.count("present12") > 0;
     options.framegen = words.count("framegen") > 0;
     options.hudless = words.count("hudless") > 0;
+    options.fgObjectMotion = !words.count("nofgmotion");
     options.sharpness = FloatOption(words, "sharp=", 0.0f, 1.0f, kDefaultSharpness);
     options.apply = !words.count("noapply");
     options.neural = words.count("nr") > 0;
@@ -914,7 +939,8 @@ std::string Describe(const Options& options)
         + (options.flipJitter ? " flipped-jitter" : "") + (options.motion ? " motion" : " no-motion")
         + (options.srgb ? " srgb-flag" : "") + (options.evaluateCamera ? " evaluate-time-camera" : " recorded-camera")
         + (options.jitter ? " viewport-jitter" : "") + (options.present12 ? " present12" : "") + (options.framegen ? " framegen" : "")
-        + (options.hudless ? " hudless" : "") + (options.apply ? "" : " not-applied")
+        + (options.hudless ? " hudless" : "") + (options.fgObjectMotion ? " fg-object-motion" : "")
+        + (options.fgCamera ? "" : " fg-no-camera") + (options.apply ? "" : " not-applied")
         + (options.sharpness > 0.0f ? " sharpness " + std::to_string(options.sharpness) : "")
         + (options.neural ? " nr" : "") + (options.neural && options.neuralSmall ? " nr-small" : "")
         + (options.neuralReuse >= 2 ? " nr-reuse " + std::to_string(options.neuralReuse) : "")
@@ -959,9 +985,10 @@ void PollControlFile()
     std::lock_guard lock(g_optionsMutex);
     const bool changed = options.enabled != g_options.enabled || options.reversedDepth != g_options.reversedDepth
         || options.flipJitter != g_options.flipJitter || options.motion != g_options.motion || options.srgb != g_options.srgb
-        || options.evaluateCamera != g_options.evaluateCamera || options.jitter != g_options.jitter
+        || options.evaluateCamera != g_options.evaluateCamera || options.fgCamera != g_options.fgCamera || options.jitter != g_options.jitter
         || options.apply != g_options.apply || options.present12 != g_options.present12 || options.framegen != g_options.framegen
-        || options.hudless != g_options.hudless || options.sharpness != g_options.sharpness
+        || options.hudless != g_options.hudless || options.fgObjectMotion != g_options.fgObjectMotion
+        || options.sharpness != g_options.sharpness
         || options.neural != g_options.neural || options.neuralReuse != g_options.neuralReuse
         || options.neuralQueuePriority != g_options.neuralQueuePriority || options.neuralGpu != g_options.neuralGpu
         || options.neuralIntensity != g_options.neuralIntensity || options.neuralSmall != g_options.neuralSmall
@@ -1068,9 +1095,18 @@ void Tick()
     if (!enabledNow && g_enabled.load())
     {
         UpscaleComposite::Reset();
+        HudlessScene::Reset();
+        ObjectMotion::Reset();
     }
     g_enabled.store(enabledNow);
     UpscaleComposite::Compose(g_pass.immediate);
+    {
+        const Options options = CurrentOptions();
+        if (g_enabled.load() && g_pass.evaluatedThisFrame && options.framegen && options.hudless && options.apply)
+        {
+            HudlessScene::CaptureBeforeReshade(g_pass.immediate, g_pass.upscaled.Get());
+        }
+    }
     g_pass.evaluatedThisFrame = false;
     g_framesSinceEvaluation = std::min(g_framesSinceEvaluation + 1, kJitterGraceFrames);
     const bool fsrJitter = g_enabled.load() && CurrentOptions().jitter && g_framesSinceEvaluation < kJitterGraceFrames;

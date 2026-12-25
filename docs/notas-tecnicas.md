@@ -288,6 +288,18 @@ La vista se activa con `V` (lo dice el propio HUD del juego) y es un **toggle**,
 
 Tres trampas de medición que costaron corridas enteras, por si reaparecen: el juego **recrea su ventana** al entrar en partida, así que un `MainWindowHandle` guardado al principio captura imágenes vacías (hay que resolverlo en cada captura); `scene: pos` contesta **0 0 0** en el menú principal y durante la carga, que no es estar en partida; y las capturas de ReShade (F13) no van junto al ejecutable sino a donde diga `SavePath` de `ReShade.ini` (`C:\personal\acu-modding\screenshots`).
 
+## Estela detrás de Arno y la gente con frame generation (2026-12-25)
+
+Síntoma: halo de puntos en el lado que los personajes dejan atrás. Solo aparece con `framegen`; ni FSR solo ni FSR con el filtro neural lo muestran, y en la secuencia grabada la red y `nr_reuse` no cambian la métrica `ghost` (0.38-0.39).
+
+Eran dos problemas, uno tapando al otro:
+
+1. FidelityFX compara el cuadro presentado con `HUDLessColor` para separar la interfaz. El presentado llevaba ReShade y el otro no, así que el grano y la nitidez contaban como interfaz y no se interpolaban. `HudlessScene.cpp` arma la escena sin interfaz a partir del cuadro con ReShade (log: `hudless scene: with ReShade`). Quitar `hudless` también borra el halo, pero duplica textos e iconos.
+2. Con eso corregido la interpolación ya mueve la escena, y Arno salía doble y translúcido: los vectores del juego son solo de cámara. `ObjectMotion.cpp` estima el movimiento propio comparando cada cuadro con el anterior (búsqueda a 1/8, refinado a 1/4) y solo sustituye el vector de cámara donde encaja claramente mejor. Lo usa solo frame generation; FSR y el filtro neural siguen con los de cámara. Se apaga con `nofgmotion`.
+
+También se rellenan la posición y los ejes de cámara que pide `ffxDispatchDescFrameGenerationPrepareV2` (iban a cero; `fgnocam` lo apaga). No se midió mejora por eso.
+
+Comprobado con ráfagas de 24 cuadros caminando por la calle a 1760x990 y 2560x1440: personajes sólidos, sin halo, sin `LiveKernelEvent`. Límite conocido: bordes rotos un instante en movimientos muy rápidos o personajes muy cercanos (la mano al trepar, la ropa). El coste en fps no está aislado: las escenas no eran idénticas.
 ## DXVK (opcional)
 
 `pwsh -File tools\dxvk-toggle.ps1 -Mode On|Off|Status` con el juego cerrado. `On` copia DXVK desde `staging\dxvk`, encadena ReShade → DXVK (`[PROXY]` en `ReShade.ini`) y aplica las claves de LOD del mod 285 de Nexus en `ACU.ini` (respaldo en `backups\ACU.ini.pre-dxvk`). `Off` deshace todo. Se niega a tocar archivos que no coincidan con `staging`.

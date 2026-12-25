@@ -666,9 +666,87 @@ int TestWidenCentralStrip()
 }
 }
 
+bool NearVec(const std::array<float, 3>& actual, const std::array<float, 3>& expected, float tolerance = 1e-5f)
+{
+    return Near(actual[0], expected[0], tolerance) && Near(actual[1], expected[1], tolerance)
+        && Near(actual[2], expected[2], tolerance);
+}
+
+float VecLength(const std::array<float, 3>& v)
+{
+    return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+}
+
+std::array<float, 3> Cross(const std::array<float, 3>& a, const std::array<float, 3>& b)
+{
+    return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
+}
+
+bool AllFinite(const std::array<float, 3>& v)
+{
+    return std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2]);
+}
+
+int TestCameraBasis()
+{
+    const Matrix16 identity{{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}};
+    const CameraBasis id = CameraBasisFrom(identity);
+    if (!NearVec(id.right, {1.0f, 0.0f, 0.0f}) || !NearVec(id.forward, {0.0f, 1.0f, 0.0f})
+        || !NearVec(id.up, {0.0f, 0.0f, 1.0f}) || !NearVec(id.position, {0.0f, 0.0f, 0.0f}))
+    {
+        return Fail("camera basis identity");
+    }
+    const Matrix16 real{{-0.146386f, -0.9892272f, 0.0006663781f, 0, 0.9875883f, -0.1461822f, -0.05744529f, 0,
+        0.05692386f, -0.007751087f, 0.9983485f, 0, 493.1483f, -6.79686f, 1.29491f, 1}};
+    const CameraBasis basis = CameraBasisFrom(real);
+    if (!NearVec(basis.forward, {0.98759f, -0.14618f, -0.05745f}, 1e-3f))
+    {
+        return Fail("camera basis real forward");
+    }
+    if (!NearVec(basis.position, {493.1483f, -6.79686f, 1.29491f}, 1e-3f))
+    {
+        return Fail("camera basis real position");
+    }
+    if (!Near(VecLength(basis.right), 1.0f, 1e-3f) || !Near(VecLength(basis.forward), 1.0f, 1e-3f)
+        || !Near(VecLength(basis.up), 1.0f, 1e-3f))
+    {
+        return Fail("camera basis unit axes");
+    }
+    if (!NearVec(Cross(basis.right, basis.forward), basis.up, 1e-3f))
+    {
+        return Fail("camera basis right cross forward");
+    }
+    Matrix16 scaled = real;
+    for (int i = 0; i <= 10; ++i)
+    {
+        if (i != 3 && i != 7)
+        {
+            scaled.m[i] *= 2.0f;
+        }
+    }
+    const CameraBasis normalized = CameraBasisFrom(scaled);
+    if (!NearVec(normalized.right, basis.right, 1e-5f) || !NearVec(normalized.forward, basis.forward, 1e-5f)
+        || !NearVec(normalized.up, basis.up, 1e-5f))
+    {
+        return Fail("camera basis scaled rows normalize");
+    }
+    const Matrix16 zeros{};
+    const CameraBasis empty = CameraBasisFrom(zeros);
+    if (!NearVec(empty.right, {0.0f, 0.0f, 0.0f}) || !NearVec(empty.forward, {0.0f, 0.0f, 0.0f})
+        || !NearVec(empty.up, {0.0f, 0.0f, 0.0f}) || !NearVec(empty.position, {0.0f, 0.0f, 0.0f}))
+    {
+        return Fail("camera basis zeros");
+    }
+    if (!AllFinite(empty.right) || !AllFinite(empty.forward) || !AllFinite(empty.up) || !AllFinite(empty.position))
+    {
+        return Fail("camera basis zeros finite");
+    }
+    return 0;
+}
+
 int main()
 {
-    if (TestParse() || TestKindMask() || TestHalton() || TestNeedsComposite() || TestRenderScaleTarget() || TestMatrices() || TestCurrentToPreviousStatic() || TestCurrentToPreviousMove() || TestProvider() || TestChangedWords() || TestSceneCommand() || TestCameraCut() || TestFrameDumpCount() || TestWidenCentralStrip())
+    if (TestParse() || TestKindMask() || TestHalton() || TestNeedsComposite() || TestRenderScaleTarget() || TestMatrices() || TestCurrentToPreviousStatic() || TestCurrentToPreviousMove() || TestProvider() || TestChangedWords() || TestSceneCommand() || TestCameraCut() || TestFrameDumpCount() || TestWidenCentralStrip() || TestCameraBasis())
     {
         return 1;
     }

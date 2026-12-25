@@ -22,6 +22,16 @@ bool NeedsComposite(unsigned renderWidth, unsigned renderHeight, unsigned displa
 bool IsRenderScaleTarget(unsigned width, unsigned height, unsigned renderWidth, unsigned renderHeight);
 
 struct ViewportRect { float x; float y; float width; float height; };
+
+struct CameraBasis
+{
+    std::array<float, 3> right{};
+    std::array<float, 3> forward{};
+    std::array<float, 3> up{};
+    std::array<float, 3> position{};
+};
+
+CameraBasis CameraBasisFrom(const Matrix16& camera);
 // The engine stretches its 16:9 frame into a centered full-height strip in borderless mode with several
 // monitors; returns the full-target viewport for such a strip and nullopt for anything else.
 std::optional<ViewportRect> WidenCentralStrip(const ViewportRect& viewport, unsigned targetWidth, unsigned targetHeight);

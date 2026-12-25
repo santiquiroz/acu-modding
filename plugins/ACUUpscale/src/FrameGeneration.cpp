@@ -51,7 +51,6 @@ uint32_t g_renderHeight = 0;
 uint32_t g_displayWidth = 0;
 uint32_t g_displayHeight = 0;
 DXGI_FORMAT g_backBufferFormat = DXGI_FORMAT_UNKNOWN;
-ID3D12Resource* g_hudless = nullptr;
 ComPtr<ID3D12Fence> g_fence;
 uint64_t g_lastSubmitted = 0;
 std::vector<std::pair<uint64_t, ffxContext>> g_retiredContexts;
@@ -289,7 +288,6 @@ void DestroyContexts()
         g_swapchain->Release();
         g_swapchain = nullptr;
     }
-    g_hudless = nullptr;
 }
 
 bool EnsureContext(const FsrBridge::Shared& shared)
@@ -372,9 +370,21 @@ ffxDispatchDescFrameGenerationPrepareV2 PrepareDesc(ID3D12GraphicsCommandList* l
     prepare.cameraNear = frame.nearZ;
     prepare.cameraFar = frame.farZ;
     prepare.cameraFovAngleVertical = frame.fovY;
+    prepare.cameraPosition[0] = frame.camera.position[0];
+    prepare.cameraPosition[1] = frame.camera.position[1];
+    prepare.cameraPosition[2] = frame.camera.position[2];
+    prepare.cameraUp[0] = frame.camera.up[0];
+    prepare.cameraUp[1] = frame.camera.up[1];
+    prepare.cameraUp[2] = frame.camera.up[2];
+    prepare.cameraRight[0] = frame.camera.right[0];
+    prepare.cameraRight[1] = frame.camera.right[1];
+    prepare.cameraRight[2] = frame.camera.right[2];
+    prepare.cameraForward[0] = frame.camera.forward[0];
+    prepare.cameraForward[1] = frame.camera.forward[1];
+    prepare.cameraForward[2] = frame.camera.forward[2];
     prepare.viewSpaceToMetersFactor = 1.0f;
     prepare.depth = ffxApiGetResourceDX12(shared.depth, FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ);
-    prepare.motionVectors = ffxApiGetResourceDX12(shared.motion, FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ);
+    prepare.motionVectors = ffxApiGetResourceDX12(shared.fgMotion, FFX_API_RESOURCE_STATE_PIXEL_COMPUTE_READ);
     return prepare;
 }
 }
@@ -439,7 +449,7 @@ bool Prepare(ID3D12GraphicsCommandList* list, const FsrBridge::Shared& shared, u
 {
     std::lock_guard lock(g_mutex);
     CollectRetired(false);
-    if (!list || !shared.device || !shared.fn || !shared.depth || !shared.motion || !shared.output)
+    if (!list || !shared.device || !shared.fn || !shared.depth || !shared.fgMotion || !shared.output)
     {
         return false;
     }
@@ -449,7 +459,7 @@ bool Prepare(ID3D12GraphicsCommandList* list, const FsrBridge::Shared& shared, u
         return false;
     }
     constexpr auto read = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-    ID3D12Resource* inputs[2] = {shared.depth, shared.motion};
+    ID3D12Resource* inputs[2] = {shared.depth, shared.fgMotion};
     Transition(list, inputs, D3D12_RESOURCE_STATE_COMMON, read);
     ffxDispatchDescFrameGenerationPrepareV2 prepare = PrepareDesc(list, shared, frameId);
     ffxReturnCode_t result = FFX_API_RETURN_ERROR;
@@ -463,12 +473,11 @@ bool Prepare(ID3D12GraphicsCommandList* list, const FsrBridge::Shared& shared, u
         LogOnce("frame generation prepare failed (" + std::to_string(result) + ")");
         return false;
     }
-    g_hudless = shared.output;
     ClearFailure();
     return true;
 }
 
-void Configure(uint64_t frameId, bool prepared, bool hudless)
+void Configure(uint64_t frameId, bool prepared, ID3D12Resource* hudless)
 {
     std::lock_guard lock(g_mutex);
     DXGI_SWAP_CHAIN_DESC1 desc{};
@@ -484,10 +493,9 @@ void Configure(uint64_t frameId, bool prepared, bool hudless)
     configure.allowAsyncWorkloads = false;
     configure.generationRect = {0, 0, static_cast<int32_t>(desc.Width), static_cast<int32_t>(desc.Height)};
     configure.frameID = frameId;
-    // Only this frame's Prepare output: with no Prepare the cached pointer could predate an FSR resize.
-    if (hudless && prepared && g_hudless)
+    if (prepared && hudless)
     {
-        configure.HUDLessColor = ffxApiGetResourceDX12(g_hudless, FFX_API_RESOURCE_STATE_COMMON);
+        configure.HUDLessColor = ffxApiGetResourceDX12(hudless, FFX_API_RESOURCE_STATE_COMMON);
     }
     if (g_fn->Configure(&g_context, &configure.header) != FFX_API_RETURN_OK)
     {

@@ -5,6 +5,7 @@
 #include "FenceWait.h"
 #include "FrameGeneration.h"
 #include "FsrBridge.h"
+#include "HudlessScene.h"
 #include "PluginRuntime.h"
 #include "RealSwapchain.h"
 #include "UpscalePass.h"
@@ -66,6 +67,10 @@ DXGI_FORMAT g_swapFormat = DXGI_FORMAT_UNKNOWN;
 
 ComPtr<ID3D11Texture2D> g_shared11;
 ComPtr<ID3D12Resource> g_shared12;
+ComPtr<ID3D11Texture2D> g_hudless11;
+ComPtr<ID3D12Resource> g_hudlessShared12;
+ComPtr<ID3D12Resource> g_hudless12;
+std::string g_hudlessLogged;
 UINT g_texWidth = 0;
 UINT g_texHeight = 0;
 DXGI_FORMAT g_texFormat = DXGI_FORMAT_UNKNOWN;
@@ -79,6 +84,7 @@ uint64_t g_frameId = 0;
 uint64_t g_lastEvaluated = 0;
 ComPtr<ID3D12Resource> g_fgDepth;
 ComPtr<ID3D12Resource> g_fgMotion;
+ComPtr<ID3D12Resource> g_fgObjectMotion;
 ComPtr<ID3D12Resource> g_fgOutput;
 
 struct PresentScope
@@ -390,7 +396,8 @@ bool EnsureSwapchain(const FsrBridge::Shared& shared, UINT width, UINT height, D
     return true;
 }
 
-bool CreateSharedTexture(UINT width, UINT height, DXGI_FORMAT format)
+bool CreateSharedPair(UINT width, UINT height, DXGI_FORMAT format, UINT bindFlags, ComPtr<ID3D11Texture2D>& out11,
+    ComPtr<ID3D12Resource>& out12)
 {
     D3D11_TEXTURE2D_DESC desc{};
     desc.Width = width;
@@ -400,7 +407,7 @@ bool CreateSharedTexture(UINT width, UINT height, DXGI_FORMAT format)
     desc.Format = format;
     desc.SampleDesc.Count = 1;
     desc.Usage = D3D11_USAGE_DEFAULT;
-    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    desc.BindFlags = bindFlags;
     desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED;
     ComPtr<ID3D11Texture2D> shared11;
     if (FAILED(g_device11->CreateTexture2D(&desc, nullptr, &shared11)))
@@ -421,12 +428,26 @@ bool CreateSharedTexture(UINT width, UINT height, DXGI_FORMAT format)
     {
         return false;
     }
-    g_shared11 = shared11;
-    g_shared12 = shared12;
-    g_texWidth = width;
-    g_texHeight = height;
-    g_texFormat = format;
+    out11 = shared11;
+    out12 = shared12;
     return true;
+}
+
+bool CreateHudlessOwn(UINT width, UINT height, DXGI_FORMAT format)
+{
+    D3D12_HEAP_PROPERTIES heap{};
+    heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+    D3D12_RESOURCE_DESC desc{};
+    desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    desc.Width = width;
+    desc.Height = height;
+    desc.DepthOrArraySize = 1;
+    desc.MipLevels = 1;
+    desc.Format = format;
+    desc.SampleDesc.Count = 1;
+    desc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+    return SUCCEEDED(g_device12->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc,
+        D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&g_hudless12)));
 }
 
 bool SyncSize(ID3D11Texture2D* backBuffer)
@@ -438,6 +459,16 @@ bool SyncSize(ID3D11Texture2D* backBuffer)
     const UINT height = backDesc.Height;
     if (g_shared11 && width == g_texWidth && height == g_texHeight && format == g_texFormat)
     {
+        // Best effort: a hudless target that failed to create earlier can still appear.
+        if (!g_hudless11.Get())
+        {
+            CreateSharedPair(width, height, format, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, g_hudless11,
+                g_hudlessShared12);
+        }
+        if (!g_hudless12.Get())
+        {
+            CreateHudlessOwn(width, height, format);
+        }
         return true;
     }
     if (!WaitForGpu(g_fenceValue))
@@ -461,20 +492,106 @@ bool SyncSize(ID3D11Texture2D* backBuffer)
         }
         SetStatusSize(width, height);
     }
-    if (!CreateSharedTexture(width, height, format))
+    // FG work for the last present is queued after the last fence signal, so wait for it before releasing its input.
+    if (g_hudless12.Get())
+    {
+        g_queue->Signal(g_fence12.Get(), ++g_fenceValue);
+        if (!WaitForGpu(g_fenceValue))
+        {
+            return false;
+        }
+        g_hudless12.Reset();
+    }
+    ComPtr<ID3D11Texture2D> shared11;
+    ComPtr<ID3D12Resource> shared12;
+    if (!CreateSharedPair(width, height, format, D3D11_BIND_SHADER_RESOURCE, shared11, shared12))
     {
         FailPresenter("shared texture failed");
         return false;
     }
+    g_shared11 = shared11;
+    g_shared12 = shared12;
+    // Optional: without it FG falls back to the upscaled output.
+    g_hudless11.Reset();
+    g_hudlessShared12.Reset();
+    CreateSharedPair(width, height, format, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, g_hudless11,
+        g_hudlessShared12);
+    g_hudless12.Reset();
+    CreateHudlessOwn(width, height, format);
+    g_texWidth = width;
+    g_texHeight = height;
+    g_texFormat = format;
     return true;
 }
 
-void CopyToShared(ID3D11Texture2D* backBuffer)
+bool CopyToShared(ID3D11Texture2D* backBuffer, bool wantPrepare)
 {
     g_context11->CopyResource(g_shared11.Get(), backBuffer);
+    const bool built = wantPrepare && UpscalePass::HudlessRequested() && g_hudless11.Get()
+        && HudlessScene::Build(g_context11.Get(), g_shared11.Get(), g_hudless11.Get());
     g_context11->Signal(g_fence11.Get(), ++g_fenceValue);
     g_context11->Flush();
     g_queue->Wait(g_fence12.Get(), g_fenceValue);
+    return built;
+}
+
+void CopyHudlessToOwn()
+{
+    // Ordered in g_queue behind the previous frame's FG work, which reads the previous contents.
+    D3D12_RESOURCE_BARRIER toCopy{};
+    toCopy.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    toCopy.Transition.pResource = g_hudless12.Get();
+    toCopy.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+    toCopy.Transition.StateBefore = D3D12_RESOURCE_STATE_COMMON;
+    toCopy.Transition.StateAfter = D3D12_RESOURCE_STATE_COPY_DEST;
+    g_list->ResourceBarrier(1, &toCopy);
+    g_list->CopyResource(g_hudless12.Get(), g_hudlessShared12.Get());
+    D3D12_RESOURCE_BARRIER toCommon = toCopy;
+    toCommon.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_DEST;
+    toCommon.Transition.StateAfter = D3D12_RESOURCE_STATE_COMMON;
+    g_list->ResourceBarrier(1, &toCommon);
+}
+
+const char* HudlessFallbackReason(bool wantPrepare)
+{
+    if (!wantPrepare)
+    {
+        return "no evaluated frame";
+    }
+    if (!g_hudless11.Get() || !g_hudless12.Get())
+    {
+        return "no hudless target";
+    }
+    return "build failed";
+}
+
+void LogHudlessState(bool built, bool wantPrepare)
+{
+    if (built && g_hudless12.Get())
+    {
+        if (g_hudlessLogged != "new")
+        {
+            g_hudlessLogged = "new";
+            Log("hudless scene: with ReShade");
+        }
+        return;
+    }
+    const std::string state = std::string("fallback: ") + HudlessFallbackReason(wantPrepare);
+    if (g_hudlessLogged != state)
+    {
+        g_hudlessLogged = state;
+        Log(std::string("hudless scene: fallback (") + HudlessFallbackReason(wantPrepare) + ")");
+    }
+}
+
+ID3D12Resource* HudlessForFrameGeneration(const FsrBridge::Shared& shared, bool built, bool wantPrepare)
+{
+    if (!UpscalePass::HudlessRequested())
+    {
+        return nullptr;
+    }
+    LogHudlessState(built, wantPrepare);
+    return built && g_hudless12.Get() ? g_hudless12.Get() : shared.output;
 }
 
 // True when FSR evaluated a new frame since the last present. Runs before CopyToShared raises the fence,
@@ -486,7 +603,9 @@ bool ConsumeEvaluatedFrame(const FsrBridge::Shared& shared)
         return false;
     }
     g_lastEvaluated = shared.evaluatedFrames;
-    if (shared.depth != g_fgDepth.Get() || shared.motion != g_fgMotion.Get() || shared.output != g_fgOutput.Get())
+    const bool motionChanged = shared.motion != g_fgMotion.Get();
+    const bool objectChanged = shared.fgMotion != shared.motion && shared.fgMotion != g_fgObjectMotion.Get();
+    if (shared.depth != g_fgDepth.Get() || shared.output != g_fgOutput.Get() || motionChanged || objectChanged)
     {
         if (!WaitForGpu(g_fenceValue))
         {
@@ -494,6 +613,10 @@ bool ConsumeEvaluatedFrame(const FsrBridge::Shared& shared)
         }
         g_fgDepth = shared.depth;
         g_fgMotion = shared.motion;
+        if (shared.fgMotion != shared.motion)
+        {
+            g_fgObjectMotion = shared.fgMotion;
+        }
         g_fgOutput = shared.output;
     }
     return true;
@@ -603,7 +726,7 @@ bool OnPresent(IDXGISwapChain* real, UINT sync, UINT /*flags*/)
     const bool wantFg = g_framegen.load() && shared.has_value();
     const bool wantPrepare = wantFg && ConsumeEvaluatedFrame(*shared);
     const uint64_t frameId = ++g_frameId;
-    CopyToShared(backBuffer.Get());
+    const bool hudlessBuilt = CopyToShared(backBuffer.Get(), wantPrepare);
     const UINT slot = g_frameIndex % kBuffers;
     const ComPtr<ID3D12Resource> back12 = BeginFrame(slot);
     if (!back12)
@@ -611,6 +734,10 @@ bool OnPresent(IDXGISwapChain* real, UINT sync, UINT /*flags*/)
         return false;
     }
     CopyToBackBuffer(back12.Get());
+    if (hudlessBuilt && g_hudless12.Get())
+    {
+        CopyHudlessToOwn();
+    }
     const bool prepared = wantPrepare && FrameGeneration::Prepare(g_list.Get(), *shared, frameId);
     g_list->Close();
     ID3D12CommandList* lists[] = {g_list.Get()};
@@ -625,7 +752,7 @@ bool OnPresent(IDXGISwapChain* real, UINT sync, UINT /*flags*/)
     g_context11->Wait(g_fence11.Get(), g_fenceValue);
     if (wantFg)
     {
-        FrameGeneration::Configure(frameId, prepared, UpscalePass::HudlessRequested());
+        FrameGeneration::Configure(frameId, prepared, HudlessForFrameGeneration(*shared, hudlessBuilt, wantPrepare));
     }
     return PresentAndMeasure(started, prepared, sync);
 }
@@ -633,16 +760,28 @@ bool OnPresent(IDXGISwapChain* real, UINT sync, UINT /*flags*/)
 void TeardownSwapchain()
 {
     const bool drained = WaitForGpu(g_fenceValue);
-    if (g_framegen.load() && drained)
+    const bool hadFg = g_framegen.load() && drained;
+    if (hadFg)
     {
         FrameGeneration::Destroy();
     }
+    // The last present queued FG work after the last fence signal; wait for it before releasing its input.
+    if (g_hudless12.Get() && hadFg)
+    {
+        g_queue->Signal(g_fence12.Get(), ++g_fenceValue);
+        WaitForGpu(g_fenceValue);
+    }
+    g_hudless12.Reset();
+    g_hudless11.Reset();
+    g_hudlessShared12.Reset();
+    g_hudlessLogged.clear();
     g_swapchain12.Reset();
     g_swapWidth = 0;
     g_swapHeight = 0;
     g_swapFormat = DXGI_FORMAT_UNKNOWN;
     g_fgDepth.Reset();
     g_fgMotion.Reset();
+    g_fgObjectMotion.Reset();
     g_fgOutput.Reset();
     g_lastPresentCount = 0;
     g_framegen.store(false);

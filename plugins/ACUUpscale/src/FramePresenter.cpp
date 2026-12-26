@@ -107,6 +107,49 @@ void DrainPresent()
     }
 }
 
+// Measured, cause unknown: without frame generation ACU hitches (~130 ms) all session; one second of it cures them.
+constexpr int kWarmupPreparedFrames = 120;
+constexpr int kWarmupMaxPresents = 900;
+std::atomic<bool> g_warmupDone{false};
+int g_warmupPrepared = 0;
+int g_warmupPresents = 0;
+
+bool WarmupWanted()
+{
+    return !g_warmupDone.load() && UpscalePass::WarmupRequested();
+}
+
+bool FrameGenerationWanted()
+{
+    return UpscalePass::FrameGenerationRequested() || WarmupWanted();
+}
+
+void FinishWarmup(const char* how)
+{
+    if (!g_warmupDone.exchange(true))
+    {
+        Log(std::string("frame generation warm-up ") + how);
+    }
+}
+
+void CountWarmup(bool prepared)
+{
+    if (g_warmupDone.load())
+    {
+        return;
+    }
+    ++g_warmupPresents;
+    g_warmupPrepared += prepared ? 1 : 0;
+    if (g_warmupPrepared >= kWarmupPreparedFrames)
+    {
+        FinishWarmup("done");
+    }
+    else if (g_warmupPresents >= kWarmupMaxPresents)
+    {
+        FinishWarmup("gave up");
+    }
+}
+
 DXGI_FORMAT RemoveSrgb(DXGI_FORMAT format)
 {
     switch (format)
@@ -753,6 +796,7 @@ bool OnPresent(IDXGISwapChain* real, UINT sync, UINT /*flags*/)
     if (wantFg)
     {
         FrameGeneration::Configure(frameId, prepared, HudlessForFrameGeneration(*shared, hudlessBuilt, wantPrepare));
+        CountWarmup(prepared);
     }
     return PresentAndMeasure(started, prepared, sync);
 }
@@ -789,7 +833,7 @@ void TeardownSwapchain()
 
 bool Arm()
 {
-    const bool framegen = UpscalePass::FrameGenerationRequested();
+    const bool framegen = FrameGenerationWanted();
     const std::optional<FsrBridge::Shared> shared = FsrBridge::SharedState();
     if (!shared)
     {
@@ -856,7 +900,11 @@ namespace FramePresenter
 {
 void Tick()
 {
-    if (!UpscalePass::Present12Requested())
+    if (g_failed.load() && WarmupWanted())
+    {
+        FinishWarmup("failed");
+    }
+    if (!UpscalePass::Present12Requested() && !WarmupWanted())
     {
         if (g_armed.exchange(false))
         {
@@ -877,7 +925,7 @@ void Tick()
         g_failReason.clear();
         return;
     }
-    if (g_armed.load() && g_framegen.load() != UpscalePass::FrameGenerationRequested())
+    if (g_armed.load() && g_framegen.load() != FrameGenerationWanted())
     {
         RealSwapchain::SetPresentHandler(nullptr);
         DrainPresent();

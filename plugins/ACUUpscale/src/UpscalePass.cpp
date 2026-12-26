@@ -119,6 +119,7 @@ struct Options
     bool uiMask = false;
     int providerMajor = 4;
     bool fsrDebug = false;
+    bool warmup = true;
 };
 
 struct MotionParams
@@ -926,6 +927,7 @@ std::optional<Options> ReadControlFile()
     options.uiMask = words.count("uimask") > 0;
     options.providerMajor = words.count("fsr3") ? 3 : 4;
     options.fsrDebug = words.count("fsrdebug") > 0;
+    options.warmup = !words.count("nowarmup");
     return options;
 }
 
@@ -1135,6 +1137,12 @@ bool HudlessRequested()
 {
     const Options options = CurrentOptions();
     return options.enabled && options.hudless;
+}
+
+bool WarmupRequested()
+{
+    const Options options = CurrentOptions();
+    return options.enabled && options.warmup;
 }
 
 void DrawMenu()

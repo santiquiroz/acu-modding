@@ -180,7 +180,7 @@ Prioridad de la cola de la red (`nr_prio=high|medium|low|realtime|default`, 2026
 
 Con la GPU saturada y sin tope, `high` le quita al juego más que `default` (en Gears sin tope 98 → 84 fps), porque la red ya no espera huecos. Queda `high` por defecto porque `default` rompe las cinemáticas y cualquier tope; quien juegue sin tope puede poner `nr_prio=default` (~5 fps más en ACU).
 
-Opciones en `ACUUpscale-fsr.txt`: `nr`, `nr_reuse=N`, `nr_int=X`, `nr_jit=X`, `nr_rej=X`, `nr_tmp=X`, `nr_prio=X` (prioridad de la cola, sin casilla en el menú), `nr_gpu=X` (`game`, `other` o texto del nombre de la GPU que corre la red; sin coincidencia, la del juego; `other` salta las integradas —hace falta una discreta RDNA 3/4— y el puente rechaza una integrada con error), `nr_small` (la red pequeña con nuestros pesos destilados en `%LOCALAPPDATA%\acu-modding\nr\inst\dlssnr-amd\dlssnr-small.bin`; sin el archivo el runtime usa la red original y lo dice en el log); el menú (Insert) tiene la casilla y los sliders. Lo instalado ahora: 2560x1440 sin resolución interna (`WindowMode=1`) y `on jitter framegen hudless nr nr_small nr_reuse=6`. La resolución interna de 1760x990 se quitó el 2026-12-18 porque dejaba el menú de pausa a 5-8 fps (ver «Tres fallos visuales»); con ella el filtro neuronal corría a 6.8 ms y daba 58/117 fps, sin ella el gate lo apaga y quedan 51-53/103-106.
+Opciones en `ACUUpscale-fsr.txt`: `nr`, `nr_reuse=N`, `nr_int=X`, `nr_jit=X`, `nr_rej=X`, `nr_tmp=X`, `nr_prio=X` (prioridad de la cola, sin casilla en el menú), `nr_gpu=X` (`game`, `other` o texto del nombre de la GPU que corre la red; sin coincidencia, la del juego; `other` salta las integradas —hace falta una discreta RDNA 3/4— y el puente rechaza una integrada con error), `nr_small` (la red pequeña con nuestros pesos destilados en `%LOCALAPPDATA%\acu-modding\nr\inst\dlssnr-amd\dlssnr-small.bin`; sin el archivo el runtime usa la red original y lo dice en el log); el menú (Insert) tiene la casilla y los sliders. Lo instalado desde el 2026-12-25: 1760x990 con `Stretching=1`, `WindowMode=1` y `on jitter`, sin frame generation ni filtro (ver «Parones sin frame generation»). Antes: 2560x1440 sin resolución interna y `on jitter framegen hudless nr nr_small nr_reuse=6`. La resolución interna de 1760x990 se quitó el 2026-12-18 porque dejaba el menú de pausa a 5-8 fps (ver «Tres fallos visuales»); con ella el filtro neuronal corría a 6.8 ms y daba 58/117 fps, sin ella el gate lo apaga y quedan 51-53/103-106.
 
 Medido 2026-11-30 (RX 7800 XT, salida 2560x1440, fps de juego; con frame generation se presenta el doble):
 
@@ -302,6 +302,33 @@ También se rellenan la posición y los ejes de cámara que pide `ffxDispatchDes
 Comprobado con ráfagas de 24 cuadros caminando por la calle a 1760x990 y 2560x1440: personajes sólidos, sin halo, sin `LiveKernelEvent`. Límite conocido: bordes rotos un instante en movimientos muy rápidos o personajes muy cercanos (la mano al trepar, la ropa). El coste en fps no está aislado: las escenas no eran idénticas.
 
 Menos trabajo por cuadro (misma fecha): los constant buffers que el juego mapea con `WRITE_DISCARD` se escriben en memoria normal (`ShadowMap.h`) y se copian enteros en `Unmap`, en vez de leer memoria write-combined; se quitan las consultas de render target y viewport que solo servían de diagnóstico; y la búsqueda de `ObjectMotion` descarta antes los candidatos que ya no pueden ganar. Medido a 2560x1440 en orden vieja-nueva-nueva-vieja, fps de juego: con `on jitter framegen hudless nr nr_small nr_reuse=6`, calle 50.0 a 50.4 y Bastilla 61.7 a 62.5; con `on jitter`, sin cambio apreciable (63.8 a 64.0 y 84.7 a 84.8).
+## Parones sin frame generation (2026-12-25)
+
+Síntoma: si ACU arranca sin `framegen`, hay cuadros de 120-140 ms en casi cada ventana de 2 s. Con `framegen` activo no aparecen, y si se activa y se quita en marcha tampoco vuelven en esa sesión.
+
+Medido en la misma calle con multitud, de día, RX 7800 XT, salida 2560x1440 (mediana de fps reales y mediana del peor cuadro de cada ventana de 2 s):
+
+| Arranque | FPS | Peor cuadro |
+|---|---|---|
+| 1760x990, `on jitter` | 64-66 | 128-133 ms |
+| 2560x1440, `on jitter` | 60-62 | 122-126 ms |
+| 1760x990, `on jitter present12` | 61-62 | 60-72 ms |
+| 1760x990, `framegen` y luego quitado | 73 | 17-18 ms |
+| 1760x990, plugin con precalentamiento (8 arranques) | 72-73 | 17-18 ms |
+| Mismo plugin con `nowarmup` | 72 | 125-131 ms |
+
+- No todos los arranques salen igual de mal: uno sin precalentar dio 71.6 fps y 27 ms de peor cuadro.
+- Con FSR apagado también salen parones (30-140 ms), así que no los pone FSR.
+- Basta un segundo de frame generation. El plugin lo hace solo (`frame generation warm-up done` en el log) y `nowarmup` lo apaga.
+- Causa sin encontrar. Descartado el temporizador de Windows: la DLL de frame generation usa `timeBeginPeriod` y `ACU.exe` no, pero pedir 1 ms desde el plugin no cambió nada (tres rondas alternadas).
+- Con frame generation activo, la misma escena da 58-59 fps reales a 1760x990 y 50 a 2560x1440.
+
+Pendientes conocidos:
+
+- Una vez, con `nowarmup`, el juego se quedó congelado durante la carga: `FSR bridge failed: fence failure: wait failed` en el log, sin reinicio del driver en el visor de eventos. No se repitió en los seis arranques siguientes con el precalentamiento; la causa no se conoce.
+- Dos cierres con error en `amdxc64.dll` (`0xc0000409`) al salir del juego, las dos veces por la hora en una sesión con `present12` sin `framegen`.
+- No lanzar `ACU.exe` dos veces seguidas: Ubisoft Connect se cierra y puede volver a pedir la contraseña.
+
 ## DXVK (opcional)
 
 `pwsh -File tools\dxvk-toggle.ps1 -Mode On|Off|Status` con el juego cerrado. `On` copia DXVK desde `staging\dxvk`, encadena ReShade → DXVK (`[PROXY]` en `ReShade.ini`) y aplica las claves de LOD del mod 285 de Nexus en `ACU.ini` (respaldo en `backups\ACU.ini.pre-dxvk`). `Off` deshace todo. Se niega a tocar archivos que no coincidan con `staging`.

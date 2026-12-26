@@ -99,7 +99,7 @@ No se publican binarios compilados ni se incluyen los pesos de la red neural (`i
 
 ## Opciones de ACUUpscale
 
-El menú de ACUFixes (`Insert` → `ACUUpscale.dll`) escribe `ACUFixes\plugins\ACUUpscale-fsr.txt` (sin archivo, queda apagado). La configuración que se usa hoy es `on jitter framegen hudless nr nr_small nr_reuse=6` a 2560x1440 con `WindowMode=1`. Sin resolución interna el filtro neural se apaga solo; con 1760x990 y `Stretching=1` funciona, pero el menú de pausa llegó a caer a 5-8 fps.
+El menú de ACUFixes (`Insert` → `ACUUpscale.dll`) escribe `ACUFixes\plugins\ACUUpscale-fsr.txt` (sin archivo, queda apagado). La configuración que se usa hoy es `on jitter` con resolución interna 1760x990, `WindowMode=1` y `Stretching=1`: sin fotogramas generados ni filtro neural, 72 fps reales en una calle con multitud ([mediciones](docs/notas-tecnicas.md#parones-sin-frame-generation-2026-12-25)). Sin resolución interna el filtro neural se apaga solo; con 1760x990 y `Stretching=1` funciona, pero el menú de pausa llegó a caer a 5-8 fps.
 
 | Opción | Qué hace | Por defecto |
 |---|---|---|
@@ -107,11 +107,12 @@ El menú de ACUFixes (`Insert` → `ACUUpscale.dll`) escribe `ACUFixes\plugins\A
 | `sharp=<x>` | Nitidez de FSR 4.1 | `0.5` |
 | `jitter` | Desplazamiento subpíxel Halton en los constant buffers de cámara (slots 2 y 4) | Activo en la config instalada |
 | `present12` | Presenta desde un swapchain D3D12 propio en una ventana hija | Apagado (implícito con `framegen`) |
-| `framegen` | Frame generation de FidelityFX desde el swapchain D3D12 (requiere FSR activo) | Activo en la config instalada |
-| `hudless` | Alimenta frame generation con la escena sin UI, profundidad y vectores de FSR | Activo en la config instalada |
+| `framegen` | Frame generation de FidelityFX desde el swapchain D3D12 (requiere FSR activo) | Apagado |
+| `hudless` | Alimenta frame generation con la escena sin UI, profundidad y vectores de FSR | Apagado |
+| `nowarmup` | Apaga el precalentamiento: sin frame generation, el plugin la activa unos 120 cuadros al arrancar y la quita, porque sin eso el juego da parones de ~130 ms | Ausente (precalentamiento activo) |
 | `nofgmotion` | Apaga la estimación del movimiento de los personajes para frame generation (sin ella salen dobles) | Ausente (estimación activa) |
-| `nr` | Filtro neural DLSS-NR asíncrono en Vulkan (960x540) antes de FSR y frame generation | Activo en la config instalada |
-| `nr_reuse=<N>` | Lanza como mucho un job neural cada N cuadros (`0`/`1` lanza apenas termina el anterior) | `6` en la config actual |
+| `nr` | Filtro neural DLSS-NR asíncrono en Vulkan (960x540) antes de FSR y frame generation | Apagado |
+| `nr_reuse=<N>` | Lanza como mucho un job neural cada N cuadros (`0`/`1` lanza apenas termina el anterior) | `0` |
 | `nr_int=<0..2>` | Escala la fuerza del delta del filtro neural | `1` |
 | `nr_jit=<x>` | Compensa el jitter al reutilizar el resultado neural (`0` apagado, `-1` invertido) | `1` |
 | `nr_rej=<0..4>` | Rechazo de historial por vecindad 3x3 para evitar fantasmas (`0` apagado); también en el menú como "Rechazo de fantasmas NR" | `1` |
@@ -143,6 +144,7 @@ Hecho:
 - [x] Preset ACU-Fotorrealista probado de día, de noche, con lluvia y en interiores.
 
 Próximo:
+- [ ] Encontrar la causa de los parones sin frame generation (hoy se evitan con el precalentamiento) y del congelamiento visto una vez durante la carga ([detalle](docs/notas-tecnicas.md#parones-sin-frame-generation-2026-12-25)).
 - [ ] Capturar el cuadro siguiente a un corte de cinemática: en la prueba del 2026-12-03 los 5 cortes reales se detectaron y reiniciaron el historial, pero no hubo captura justo después.
 - [ ] Publicar binarios: con permiso del autor de ACUFixes o reescribiendo los headers de CommonLibACU que usan los plugins.
 - [ ] Guía de compilación probada en una máquina limpia y script de instalación de un paso.
